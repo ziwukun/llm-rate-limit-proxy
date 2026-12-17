@@ -376,13 +376,51 @@ pub async fn require_admin(
 
 const LOGIN_HTML: &str = r#"<!doctype html><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1">
-<title>LLM Rate Limit Proxy — Sign in</title>
-<h1>LLM Rate Limit Proxy</h1>
+<title data-i18n="auth_title">LLM Rate Limit Proxy — Sign in</title>
+<style>
+  body{font-family:ui-monospace,Menlo,Consolas,monospace;margin:60px auto;max-width:420px;padding:0 16px;line-height:1.55}
+  input,button{font:inherit;width:100%;padding:5px 7px;margin-top:2px}
+  button{margin-top:8px;cursor:pointer}
+  .langbtn{position:fixed;top:12px;right:14px;width:auto;background:none;border:1px solid #888;color:#555;font-size:11px;padding:3px 9px;cursor:pointer}
+</style>
+<button id=lang-btn class=langbtn type=button data-i18n-title="lang_btn_title" title="Switch language">EN / 中文</button>
+<h1 data-i18n="auth_heading">LLM Rate Limit Proxy</h1>
 <form method=post action=/login>
-  <p><input name=username placeholder=Username autofocus></p>
-  <p><input name=password type=password placeholder=Password></p>
-  <p><button type=submit>Sign in</button></p>
-</form>"#;
+  <p><input name=username placeholder=Username data-i18n-placeholder="auth_ph_username" autofocus></p>
+  <p><input name=password type=password placeholder=Password data-i18n-placeholder="auth_ph_password"></p>
+  <p><button type=submit data-i18n="auth_btn_signin">Sign in</button></p>
+</form>
+<script>
+(function(){"use strict";
+var I18N={
+en:{
+lang_btn_title:"Switch language",
+auth_title:"LLM Rate Limit Proxy — Sign in",
+auth_heading:"LLM Rate Limit Proxy",
+auth_ph_username:"Username",
+auth_ph_password:"Password",
+auth_btn_signin:"Sign in"
+},
+zh:{
+lang_btn_title:"切换语言",
+auth_title:"LLM Rate Limit Proxy — 登录",
+auth_heading:"LLM Rate Limit Proxy",
+auth_ph_username:"用户名",
+auth_ph_password:"密码",
+auth_btn_signin:"登录"
+}};
+var LANG=(function(){try{var v=localStorage.getItem("lrlp_lang");if(v==="en"||v==="zh")return v;}catch(_){}return (navigator.language||"").toLowerCase().indexOf("zh")===0?"zh":"en";})();
+function t(k){var d=I18N[LANG]||I18N.en;return d[k]!=null?d[k]:(I18N.en[k]!=null?I18N.en[k]:k);}
+function apply(){
+document.querySelectorAll("[data-i18n]").forEach(function(el){el.textContent=t(el.getAttribute("data-i18n"));});
+document.querySelectorAll("[data-i18n-placeholder]").forEach(function(el){el.setAttribute("placeholder",t(el.getAttribute("data-i18n-placeholder")));});
+document.querySelectorAll("[data-i18n-title]").forEach(function(el){el.setAttribute("title",t(el.getAttribute("data-i18n-title")));});
+}
+var b=document.getElementById("lang-btn");
+if(b)b.addEventListener("click",function(){LANG=LANG==="zh"?"en":"zh";try{localStorage.setItem("lrlp_lang",LANG);}catch(_){}apply();});
+apply();
+})();
+</script>"#;
 
 pub async fn login_page() -> Response {
     (

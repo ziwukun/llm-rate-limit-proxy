@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>LLM Rate Limit Proxy · console</title>
+<title data-i18n="dash_title">LLM Rate Limit Proxy · console</title>
 <style>
   :root {
     /* Instrument panel, not a storefront: near-black chassis, hairline rules,
@@ -192,20 +192,29 @@
     letter-spacing: 0; text-transform: none;
     border-top: 1px solid var(--line); padding-top: 9px;
   }
+
+  /* --- language toggle ---------------------------------------------------- */
+  .langbtn {
+    background: none; border: 1px solid var(--line-2); color: var(--ink-2);
+    font-family: var(--mono); font-size: 11px; padding: 3px 9px; cursor: pointer;
+    border-radius: 0; transition: color .12s, border-color .12s; flex: none;
+  }
+  .langbtn:hover { color: var(--accent); border-color: var(--accent); }
 </style>
 
 <div class="wrap">
   <header class="fade">
     <span class="mark"><b>▍</b>llm-rate-limit-proxy</span>
-    <span class="tag">gateway · console</span>
+    <span class="tag" data-i18n="dash_tag_gateway_console">gateway · console</span>
     <div class="strip" id="strip">
-      <div>status<b class="live" id="s-live">live</b></div>
-      <div>lanes<b id="s-lanes">–</b></div>
-      <div>capacity<b id="s-cap">–</b><span class="tag">rpm</span></div>
-      <div>uptime<b id="s-up">–</b></div>
-      <div>build<b id="s-ver">–</b></div>
-      <div id="s-pressure-wrap" class="hidden">held back<b id="s-pressure" style="color:var(--warn,#e0a030)">–</b></div>
+      <div><span data-i18n="dash_strip_status">status</span><b class="live" id="s-live">live</b></div>
+      <div><span data-i18n="dash_strip_lanes">lanes</span><b id="s-lanes">–</b></div>
+      <div><span data-i18n="dash_strip_capacity">capacity</span><b id="s-cap">–</b><span class="tag" data-i18n="dash_unit_rpm">rpm</span></div>
+      <div><span data-i18n="dash_strip_uptime">uptime</span><b id="s-up">–</b></div>
+      <div><span data-i18n="dash_strip_build">build</span><b id="s-ver">–</b></div>
+      <div id="s-pressure-wrap" class="hidden"><span data-i18n="dash_strip_held_back">held back</span><b id="s-pressure" style="color:var(--warn,#e0a030)">–</b></div>
     </div>
+    <button id="lang-btn" class="langbtn" type="button" data-i18n-title="lang_btn_title" title="Switch language">EN / 中文</button>
   </header>
 
   <!--
@@ -215,36 +224,36 @@
     through, which reads as a broken proxy rather than a throttled model.
   -->
   <div id="pressure-banner" class="panel hidden alert">
-    <div class="alert-head">[ !! ] upstream is limiting concurrency, not rate</div>
+    <div class="alert-head" data-i18n="dash_pressure_banner_head">[ !! ] upstream is limiting concurrency, not rate</div>
     <div class="alert-body" id="pressure-banner-text"></div>
   </div>
 
   <nav id="tabs">
-    <button data-tab="overview" aria-selected="true">Overview</button>
-    <button data-tab="models">Models</button>
-    <button data-tab="clients">Clients</button>
-    <button data-tab="savings">Savings</button>
-    <button data-tab="capacity">Capacity</button>
-    <button data-tab="reliability">Reliability</button>
-    <button data-tab="settings">Settings</button>
+    <button data-tab="overview" aria-selected="true" data-i18n="dash_nav_overview">Overview</button>
+    <button data-tab="models" data-i18n="dash_nav_models">Models</button>
+    <button data-tab="clients" data-i18n="dash_nav_clients">Clients</button>
+    <button data-tab="savings" data-i18n="dash_nav_savings">Savings</button>
+    <button data-tab="capacity" data-i18n="dash_nav_capacity">Capacity</button>
+    <button data-tab="reliability" data-i18n="dash_nav_reliability">Reliability</button>
+    <button data-tab="settings" data-i18n="dash_nav_settings">Settings</button>
   </nav>
 
   <!-- OVERVIEW -->
   <div id="overview" class="tab">
     <div class="tiles">
-      <div class="panel tile accent"><div class="k">Requests</div><div class="v" id="t-req">0</div></div>
-      <div class="panel tile"><div class="k">Success rate</div><div class="v" id="t-succ">–</div><div class="bar"><div class="meter"><i id="t-succ-bar" style="width:0%"></i></div></div></div>
-      <div class="panel tile"><div class="k">Throughput</div><div class="v" id="t-rpm">0<small> req/min</small></div></div>
-      <div class="panel tile"><div class="k">Tokens moved</div><div class="v" id="t-tok">0</div></div>
+      <div class="panel tile accent"><div class="k" data-i18n="dash_tile_requests">Requests</div><div class="v" id="t-req">0</div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_success_rate">Success rate</div><div class="v" id="t-succ">–</div><div class="bar"><div class="meter"><i id="t-succ-bar" style="width:0%"></i></div></div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_throughput">Throughput</div><div class="v" id="t-rpm">0<small data-i18n="dash_unit_req_per_min"> req/min</small></div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_tokens_moved">Tokens moved</div><div class="v" id="t-tok">0</div></div>
     </div>
     <section class="grid">
       <div class="panel card">
-        <h2>Requests over time</h2>
+        <h2 data-i18n="dash_h_requests_over_time">Requests over time</h2>
         <svg id="chart" viewBox="0 0 720 180" preserveAspectRatio="none" style="width:100%;height:180px"></svg>
         <div class="muted" id="chart-note" style="font-size:11px;margin-top:6px"></div>
       </div>
       <div class="panel card">
-        <h2>Top models</h2>
+        <h2 data-i18n="dash_h_top_models">Top models</h2>
         <table><tbody id="top-models"></tbody></table>
       </div>
     </section>
@@ -253,19 +262,19 @@
   <!-- MODELS -->
   <div id="models" class="tab hidden">
     <div class="panel card">
-      <h2>Models — by traffic</h2>
+      <h2 data-i18n="dash_h_models_by_traffic">Models — by traffic</h2>
       <table id="tbl-models">
         <thead><tr>
-          <th data-k="model">Model</th>
-          <th class="num" data-k="requests">Requests</th>
-          <th class="num" data-k="avg_ttft_ms">TTFT</th>
-          <th class="num" data-k="max_ttft_ms">TTFT max</th>
-          <th class="num" data-k="avg_tokens_per_sec">Tok/s</th>
-          <th class="num" data-k="avg_latency_ms">Avg latency</th>
-          <th class="num" data-k="truncated">Truncated</th>
-          <th class="num" data-k="tool_calls">Tool calls</th>
-          <th class="num" data-k="prompt_tokens">Prompt tok</th>
-          <th class="num" data-k="completion_tokens">Compl tok</th>
+          <th data-k="model" data-i18n="dash_th_model">Model</th>
+          <th class="num" data-k="requests" data-i18n="dash_th_requests">Requests</th>
+          <th class="num" data-k="avg_ttft_ms" data-i18n="dash_th_ttft">TTFT</th>
+          <th class="num" data-k="max_ttft_ms" data-i18n="dash_th_ttft_max">TTFT max</th>
+          <th class="num" data-k="avg_tokens_per_sec" data-i18n="dash_th_tok_per_sec">Tok/s</th>
+          <th class="num" data-k="avg_latency_ms" data-i18n="dash_th_avg_latency">Avg latency</th>
+          <th class="num" data-k="truncated" data-i18n="dash_th_truncated">Truncated</th>
+          <th class="num" data-k="tool_calls" data-i18n="dash_th_tool_calls">Tool calls</th>
+          <th class="num" data-k="prompt_tokens" data-i18n="dash_th_prompt_tok">Prompt tok</th>
+          <th class="num" data-k="completion_tokens" data-i18n="dash_th_compl_tok">Compl tok</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -275,22 +284,22 @@
   <!-- SAVINGS -->
   <div id="savings" class="tab hidden">
     <div class="tiles">
-      <div class="panel tile accent"><div class="k">Avoided spend</div><div class="v" id="sv-total">$0</div></div>
-      <div class="panel tile"><div class="k">Tokens served</div><div class="v" id="sv-tok">0</div></div>
-      <div class="panel tile"><div class="k">Requests</div><div class="v" id="sv-req">0</div></div>
-      <div class="panel tile"><div class="k">Actually paid</div><div class="v" id="sv-paid">$0</div></div>
+      <div class="panel tile accent"><div class="k" data-i18n="dash_tile_avoided_spend">Avoided spend</div><div class="v" id="sv-total">$0</div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_tokens_served">Tokens served</div><div class="v" id="sv-tok">0</div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_requests">Requests</div><div class="v" id="sv-req">0</div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_actually_paid">Actually paid</div><div class="v" id="sv-paid">$0</div></div>
     </div>
     <div class="panel card">
-      <h2>By model — lifetime, across restarts</h2>
+      <h2 data-i18n="dash_h_savings_by_model">By model — lifetime, across restarts</h2>
       <table id="tbl-savings">
         <thead><tr>
-          <th>Model</th>
-          <th class="num">Requests</th>
-          <th class="num">Prompt tok</th>
-          <th class="num">Compl tok</th>
-          <th class="num">In $/Mtok</th>
-          <th class="num">Out $/Mtok</th>
-          <th class="num">Avoided</th>
+          <th data-i18n="dash_th_model">Model</th>
+          <th class="num" data-i18n="dash_th_requests">Requests</th>
+          <th class="num" data-i18n="dash_th_prompt_tok">Prompt tok</th>
+          <th class="num" data-i18n="dash_th_compl_tok">Compl tok</th>
+          <th class="num" data-i18n="dash_th_in_usd_per_mtok">In $/Mtok</th>
+          <th class="num" data-i18n="dash_th_out_usd_per_mtok">Out $/Mtok</th>
+          <th class="num" data-i18n="dash_th_avoided">Avoided</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -301,16 +310,16 @@
   <!-- CLIENTS -->
   <div id="clients" class="tab hidden">
     <div class="panel card">
-      <h2>Clients — who's calling</h2>
+      <h2 data-i18n="dash_h_clients_whos_calling">Clients — who's calling</h2>
       <table id="tbl-clients">
         <thead><tr>
-          <th data-k="client">Client</th>
-          <th class="num" data-k="requests">Requests</th>
-          <th class="num">Share</th>
-          <th class="num">Conv depth</th>
-          <th class="num">Tools</th>
-          <th class="num">Output cap</th>
-          <th class="num">Temp</th>
+          <th data-k="client" data-i18n="dash_th_client">Client</th>
+          <th class="num" data-k="requests" data-i18n="dash_th_requests">Requests</th>
+          <th class="num" data-i18n="dash_th_share">Share</th>
+          <th class="num" data-i18n="dash_th_conv_depth">Conv depth</th>
+          <th class="num" data-i18n="dash_th_tools">Tools</th>
+          <th class="num" data-i18n="dash_th_output_cap">Output cap</th>
+          <th class="num" data-i18n="dash_th_temp">Temp</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -320,19 +329,19 @@
   <!-- CAPACITY -->
   <div id="capacity" class="tab hidden">
     <div class="tiles" style="margin-bottom:14px">
-      <div class="panel tile"><div class="k">Key lanes</div><div class="v" id="c-lanes">–</div></div>
-      <div class="panel tile accent"><div class="k">Aggregate ceiling</div><div class="v" id="c-cap">–<small> rpm</small></div></div>
-      <div class="panel tile"><div class="k">Window</div><div class="v" id="c-win">–<small> s</small></div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_key_lanes">Key lanes</div><div class="v" id="c-lanes">–</div></div>
+      <div class="panel tile accent"><div class="k" data-i18n="dash_tile_aggregate_ceiling">Aggregate ceiling</div><div class="v" id="c-cap">–<small data-i18n="dash_unit_rpm"> rpm</small></div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_window">Window</div><div class="v" id="c-win">–<small data-i18n="dash_unit_secs"> s</small></div></div>
     </div>
     <div class="panel card">
-      <h2>Traffic per provider lane</h2>
+      <h2 data-i18n="dash_h_traffic_per_lane">Traffic per provider lane</h2>
       <div id="lanes"></div>
       <div class="muted" style="font-size:11px" id="lanes-note"></div>
     </div>
     <div class="panel card" style="margin-top:14px">
-      <h2>Model pressure</h2>
+      <h2 data-i18n="dash_h_model_pressure">Model pressure</h2>
       <div id="pressure"></div>
-      <div class="muted" style="font-size:11px;margin-top:6px">
+      <div class="muted" style="font-size:11px;margin-top:6px" data-i18n="dash_pressure_explain">
         A provider caps how many requests may run at once on a model. That cap is
         shared across every key, so adding keys does not raise it and failing over
         cannot relieve it. Requests waiting here never consume rate budget.
@@ -343,15 +352,15 @@
   <!-- RELIABILITY -->
   <div id="reliability" class="tab hidden">
     <div class="tiles" style="margin-bottom:14px">
-      <div class="panel tile"><div class="k">Success rate</div><div class="v" id="r-succ">–</div></div>
-      <div class="panel tile"><div class="k">Errors</div><div class="v" id="r-err">0</div></div>
-      <div class="panel tile"><div class="k">In flight</div><div class="v" id="r-active">0</div></div>
-      <div class="panel tile"><div class="k">Queue wait</div><div class="v" id="r-qwait">0<small> ms avg</small></div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_success_rate">Success rate</div><div class="v" id="r-succ">–</div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_errors">Errors</div><div class="v" id="r-err">0</div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_in_flight">In flight</div><div class="v" id="r-active">0</div></div>
+      <div class="panel tile"><div class="k" data-i18n="dash_tile_queue_wait">Queue wait</div><div class="v" id="r-qwait">0<small data-i18n="dash_unit_ms_avg"> ms avg</small></div></div>
     </div>
     <div class="panel card">
-      <h2>Outcomes — by status code</h2>
+      <h2 data-i18n="dash_h_outcomes_by_status">Outcomes — by status code</h2>
       <table id="tbl-status">
-        <thead><tr><th data-k="status">Status</th><th class="num" data-k="count">Count</th><th>Class</th></tr></thead>
+        <thead><tr><th data-k="status" data-i18n="dash_th_status">Status</th><th class="num" data-k="count" data-i18n="dash_th_count">Count</th><th data-i18n="dash_th_class">Class</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -359,15 +368,15 @@
 
 
     <div class="panel card" style="margin-top:8px">
-      <h2>What happened to requests — retries, benches, sheds, refusals</h2>
+      <h2 data-i18n="dash_h_request_events">What happened to requests — retries, benches, sheds, refusals</h2>
       <div id="r-events"></div>
-      <div class="muted" style="font-size:11px;margin-top:6px">
+      <div class="muted" style="font-size:11px;margin-top:6px" data-i18n="dash_events_explain">
         These were only ever visible in the log. A retry absorbed is a client
         error prevented; a rising bench count means a provider is pushing back.
       </div>
     </div>
     <div class="panel card" style="margin-top:8px">
-      <h2>Streaming vs buffered</h2>
+      <h2 data-i18n="dash_h_streaming_vs_buffered">Streaming vs buffered</h2>
       <div id="r-mix"></div>
     </div>
   </div>
@@ -380,74 +389,74 @@
     </div>
 
     <div class="panel card">
-      <h2>Providers</h2>
+      <h2 data-i18n="dash_h_providers">Providers</h2>
       <div id="cfg-providers"></div>
       <form class="row" data-post="/api/settings/providers" data-action="add">
-        <input name="name" placeholder="name" size="10" required>
-        <input name="base_url" placeholder="https://host  (a trailing /v1 is trimmed)" size="34" required>
-        <input name="key" placeholder="first api key" size="22" required>
-        <select name="protocol" title="the wire protocol this upstream speaks">
+        <input name="name" placeholder="name" data-i18n-placeholder="dash_ph_name" size="10" required>
+        <input name="base_url" placeholder="https://host  (a trailing /v1 is trimmed)" data-i18n-placeholder="dash_ph_base_url" size="34" required>
+        <input name="key" placeholder="first api key" data-i18n-placeholder="dash_ph_first_api_key" size="22" required>
+        <select name="protocol" title="the wire protocol this upstream speaks" data-i18n-title="dash_title_protocol">
           <option value="openai">openai</option>
           <option value="anthropic">anthropic</option>
         </select>
-        <input name="rpm" type="number" value="40" min="1" max="10000" size="5" title="requests per minute">
-        <button type="submit">add provider</button>
+        <input name="rpm" type="number" value="40" min="1" max="10000" size="5" title="requests per minute" data-i18n-title="dash_title_rpm">
+        <button type="submit" data-i18n="dash_btn_add_provider">add provider</button>
       </form>
     </div>
 
     <div class="panel card" style="margin-top:8px">
-      <h2>Provider keys</h2>
+      <h2 data-i18n="dash_h_provider_keys">Provider keys</h2>
       <div id="cfg-keys"></div>
       <form class="row" data-post="/api/settings/provider-keys" data-action="add">
-        <input name="provider" placeholder="provider" size="10" required>
-        <input name="key" placeholder="api key" size="34" required>
+        <input name="provider" placeholder="provider" data-i18n-placeholder="dash_ph_provider" size="10" required>
+        <input name="key" placeholder="api key" data-i18n-placeholder="dash_ph_api_key" size="34" required>
         <input name="rpm" type="number" value="40" min="1" max="10000" size="5">
-        <button type="submit">add key</button>
+        <button type="submit" data-i18n="dash_btn_add_key">add key</button>
       </form>
     </div>
 
     <div class="panel card" style="margin-top:8px">
-      <h2>Client keys — what your harness authenticates with</h2>
+      <h2 data-i18n="dash_h_client_keys">Client keys — what your harness authenticates with</h2>
       <div id="cfg-clients"></div>
       <form class="row" data-post="/api/settings/clients" data-action="mint">
-        <input name="label" placeholder="label, e.g. laptop" size="20" required>
-        <button type="submit">mint key</button>
+        <input name="label" placeholder="label, e.g. laptop" data-i18n-placeholder="dash_ph_label" size="20" required>
+        <button type="submit" data-i18n="dash_btn_mint_key">mint key</button>
       </form>
     </div>
 
     <div class="panel card" style="margin-top:8px">
-      <h2>Virtual models — one name, an ordered list of targets</h2>
+      <h2 data-i18n="dash_h_virtual_models">Virtual models — one name, an ordered list of targets</h2>
       <div id="cfg-aliases"></div>
       <form class="row" data-post="/api/settings/aliases" data-action="upsert" data-targets="1">
-        <input name="name" placeholder="alias name" size="16" required>
-        <input name="targets" placeholder="provider:model, provider:model  (tried in order)" size="42" required>
-        <button type="submit">save alias</button>
+        <input name="name" placeholder="alias name" data-i18n-placeholder="dash_ph_alias_name" size="16" required>
+        <input name="targets" placeholder="provider:model, provider:model  (tried in order)" data-i18n-placeholder="dash_ph_targets" size="42" required>
+        <button type="submit" data-i18n="dash_btn_save_alias">save alias</button>
       </form>
     </div>
 
     <div class="panel card" style="margin-top:8px">
-      <h2>Operators</h2>
+      <h2 data-i18n="dash_h_operators">Operators</h2>
       <div id="cfg-users"></div>
       <form class="row" data-post="/api/settings/users" data-action="add">
-        <input name="username" placeholder="username" size="14" required>
-        <input name="password" type="password" placeholder="password (10+ chars)" size="22" required>
-        <label class="chk"><input name="admin" type="checkbox"> admin</label>
-        <button type="submit">add operator</button>
+        <input name="username" placeholder="username" data-i18n-placeholder="dash_ph_username" size="14" required>
+        <input name="password" type="password" placeholder="password (10+ chars)" data-i18n-placeholder="dash_ph_password" size="22" required>
+        <label class="chk"><input name="admin" type="checkbox"> <span data-i18n="dash_chk_admin">admin</span></label>
+        <button type="submit" data-i18n="dash_btn_add_operator">add operator</button>
       </form>
     </div>
 
     <div class="panel card" style="margin-top:8px">
-      <h2>Limits</h2>
+      <h2 data-i18n="dash_h_limits">Limits</h2>
       <form class="row" data-post="/api/settings/limits" data-plain="1">
-        <label>max in-flight <input name="max_inflight" type="number" min="1" size="6" id="lim-inflight"></label>
-        <label>catalog ttl (s) <input name="models_ttl_secs" type="number" min="0" size="6" id="lim-ttl"></label>
-        <label>history (days) <input name="history_days" type="number" min="0" size="5" id="lim-hist"></label>
-        <button type="submit">save limits</button>
+        <label><span data-i18n="dash_lbl_max_inflight">max in-flight</span> <input name="max_inflight" type="number" min="1" size="6" id="lim-inflight"></label>
+        <label><span data-i18n="dash_lbl_catalog_ttl">catalog ttl (s)</span> <input name="models_ttl_secs" type="number" min="0" size="6" id="lim-ttl"></label>
+        <label><span data-i18n="dash_lbl_history_days">history (days)</span> <input name="history_days" type="number" min="0" size="5" id="lim-hist"></label>
+        <button type="submit" data-i18n="dash_btn_save_limits">save limits</button>
       </form>
     </div>
   </div>
 
-  <footer>llm-rate-limit-proxy · content-blind telemetry — counts &amp; sizes only, never prompts</footer>
+  <footer data-i18n="dash_footer_telemetry">llm-rate-limit-proxy · content-blind telemetry — counts & sizes only, never prompts</footer>
 </div>
 
 <script>
@@ -457,6 +466,364 @@
   const nfmt = (n) => (n ?? 0).toLocaleString("en-US");
   const pct = (n) => (n * 100).toFixed(n >= 0.9995 ? 0 : 1) + "%";
   const classOf = (s) => { const c = +s; return c && c < 400 ? "ok" : "err"; };
+
+  // --- i18n ----------------------------------------------------------------
+  const I18N = {
+    en: {
+      lang_btn_title: "Switch language",
+      dash_title: "LLM Rate Limit Proxy · console",
+      dash_tag_gateway_console: "gateway · console",
+      dash_strip_status: "status",
+      dash_status_live: "live",
+      dash_status_offline: "offline",
+      dash_strip_lanes: "lanes",
+      dash_strip_capacity: "capacity",
+      dash_unit_rpm: "rpm",
+      dash_strip_uptime: "uptime",
+      dash_strip_build: "build",
+      dash_strip_held_back: "held back",
+      dash_pressure_banner_head: "[ !! ] upstream is limiting concurrency, not rate",
+      dash_nav_overview: "Overview",
+      dash_nav_models: "Models",
+      dash_nav_clients: "Clients",
+      dash_nav_savings: "Savings",
+      dash_nav_capacity: "Capacity",
+      dash_nav_reliability: "Reliability",
+      dash_nav_settings: "Settings",
+      dash_tile_requests: "Requests",
+      dash_tile_success_rate: "Success rate",
+      dash_tile_throughput: "Throughput",
+      dash_unit_req_per_min: "req/min",
+      dash_tile_tokens_moved: "Tokens moved",
+      dash_h_requests_over_time: "Requests over time",
+      dash_h_top_models: "Top models",
+      dash_h_models_by_traffic: "Models — by traffic",
+      dash_th_model: "Model",
+      dash_th_requests: "Requests",
+      dash_th_ttft: "TTFT",
+      dash_th_ttft_max: "TTFT max",
+      dash_th_tok_per_sec: "Tok/s",
+      dash_th_avg_latency: "Avg latency",
+      dash_th_truncated: "Truncated",
+      dash_th_tool_calls: "Tool calls",
+      dash_th_prompt_tok: "Prompt tok",
+      dash_th_compl_tok: "Compl tok",
+      dash_tile_avoided_spend: "Avoided spend",
+      dash_tile_tokens_served: "Tokens served",
+      dash_tile_actually_paid: "Actually paid",
+      dash_h_savings_by_model: "By model — lifetime, across restarts",
+      dash_th_in_usd_per_mtok: "In $/Mtok",
+      dash_th_out_usd_per_mtok: "Out $/Mtok",
+      dash_th_avoided: "Avoided",
+      dash_h_clients_whos_calling: "Clients — who's calling",
+      dash_th_client: "Client",
+      dash_th_share: "Share",
+      dash_th_conv_depth: "Conv depth",
+      dash_th_tools: "Tools",
+      dash_th_output_cap: "Output cap",
+      dash_th_temp: "Temp",
+      dash_tile_key_lanes: "Key lanes",
+      dash_tile_aggregate_ceiling: "Aggregate ceiling",
+      dash_tile_window: "Window",
+      dash_unit_secs: "s",
+      dash_h_traffic_per_lane: "Traffic per provider lane",
+      dash_h_model_pressure: "Model pressure",
+      dash_pressure_explain: "A provider caps how many requests may run at once on a model. That cap is shared across every key, so adding keys does not raise it and failing over cannot relieve it. Requests waiting here never consume rate budget.",
+      dash_tile_errors: "Errors",
+      dash_tile_in_flight: "In flight",
+      dash_tile_queue_wait: "Queue wait",
+      dash_unit_ms_avg: "ms avg",
+      dash_h_outcomes_by_status: "Outcomes — by status code",
+      dash_th_status: "Status",
+      dash_th_count: "Count",
+      dash_th_class: "Class",
+      dash_h_request_events: "What happened to requests — retries, benches, sheds, refusals",
+      dash_events_explain: "These were only ever visible in the log. A retry absorbed is a client error prevented; a rising bench count means a provider is pushing back.",
+      dash_h_streaming_vs_buffered: "Streaming vs buffered",
+      dash_h_providers: "Providers",
+      dash_ph_name: "name",
+      dash_ph_base_url: "https://host  (a trailing /v1 is trimmed)",
+      dash_ph_first_api_key: "first api key",
+      dash_title_protocol: "the wire protocol this upstream speaks",
+      dash_title_rpm: "requests per minute",
+      dash_btn_add_provider: "add provider",
+      dash_h_provider_keys: "Provider keys",
+      dash_ph_provider: "provider",
+      dash_ph_api_key: "api key",
+      dash_btn_add_key: "add key",
+      dash_h_client_keys: "Client keys — what your harness authenticates with",
+      dash_ph_label: "label, e.g. laptop",
+      dash_btn_mint_key: "mint key",
+      dash_h_virtual_models: "Virtual models — one name, an ordered list of targets",
+      dash_ph_alias_name: "alias name",
+      dash_ph_targets: "provider:model, provider:model  (tried in order)",
+      dash_btn_save_alias: "save alias",
+      dash_h_operators: "Operators",
+      dash_ph_username: "username",
+      dash_ph_password: "password (10+ chars)",
+      dash_chk_admin: "admin",
+      dash_btn_add_operator: "add operator",
+      dash_h_limits: "Limits",
+      dash_lbl_max_inflight: "max in-flight",
+      dash_lbl_catalog_ttl: "catalog ttl (s)",
+      dash_lbl_history_days: "history (days)",
+      dash_btn_save_limits: "save limits",
+      dash_footer_telemetry: "llm-rate-limit-proxy · content-blind telemetry — counts & sizes only, never prompts",
+      dash_uptime_dh: "{d}d {h}h",
+      dash_uptime_hm: "{h}h {m}m",
+      dash_uptime_m: "{m}m",
+      dash_empty_no_traffic: "No traffic yet — point a harness at /v1",
+      dash_chart_awaiting: "awaiting snapshots (every 5 min)…",
+      dash_chart_note: "{n} snapshots · {min}–{max} cumulative requests",
+      dash_unit_seconds: "s",
+      dash_unit_ms: "ms",
+      dash_chip_success: "success",
+      dash_chip_error: "error",
+      dash_empty_no_data: "No data yet",
+      dash_max_prefix: "max {n}",
+      dash_empty_no_events: "nothing has gone wrong yet",
+      dash_lbl_streaming: "streaming",
+      dash_lbl_buffered: "buffered",
+      dash_unit_req: "req",
+      dash_empty_no_lane_traffic: "No lane traffic yet",
+      dash_per_key_ceilings: "per-key ceilings: {list} rpm",
+      dash_n_models_one: "{n} model",
+      dash_n_models_other: "{n} models",
+      dash_pressure_item: "{model} is capped at {limit} concurrent ({inflight} running)",
+      dash_pressure_tail: " — rate capacity below will read low while these wait.",
+      dash_concurrent_ratio: "{inflight} / {limit} concurrent",
+      dash_empty_no_pressure: "No model is being held back",
+      dash_note_ok: "[ ok ] ",
+      dash_note_err: "[ !! ] ",
+      dash_err_request_failed: "request failed ({status})",
+      dash_note_key_minted: "client key minted — copy it now, it is not stored",
+      dash_n_keys_one: "{n} key",
+      dash_n_keys_other: "{n} keys",
+      dash_btn_remove: "remove",
+      dash_note_provider_removed: "provider {name} removed",
+      dash_sth_provider: "provider",
+      dash_sth_base_url: "base url",
+      dash_sth_protocol: "protocol",
+      dash_sth_keys: "keys",
+      dash_empty_no_providers: "no providers configured",
+      dash_state_enabled: "enabled",
+      dash_state_disabled: "disabled",
+      dash_btn_disable: "disable",
+      dash_btn_enable: "enable",
+      dash_note_key_toggled: "key …{last4} {state}",
+      dash_note_key_removed: "key …{last4} removed",
+      dash_sth_key: "key",
+      dash_sth_rpm: "rpm",
+      dash_sth_state: "state",
+      dash_empty_no_provider_keys: "no provider keys",
+      dash_btn_revoke: "revoke",
+      dash_note_key_revoked: "client key …{last4} revoked",
+      dash_sth_label: "label",
+      dash_sth_owner: "owner",
+      dash_empty_no_client_keys: "no client keys — your harness needs one",
+      dash_note_alias_removed: "alias {name} removed",
+      dash_sth_name: "name",
+      dash_sth_targets_order: "targets, tried in order",
+      dash_empty_no_virtual_models: "no virtual models defined",
+      dash_note_operator_removed: "operator {username} removed",
+      dash_sth_username: "username",
+      dash_sth_role: "role",
+      dash_empty_only_you: "only you (a plain user sees no list)",
+      dash_note_saved: "saved",
+      dash_empty_no_usage: "No usage recorded yet.",
+      dash_savings_note: "What this traffic would have cost at the rates shown, against $0 actually spent on free tiers. Models without a configured rate are priced at the ${in}/${out} default. Rates are assumptions and editable in config; totals persist across restarts.",
+    },
+    zh: {
+      lang_btn_title: "切换语言",
+      dash_title: "LLM Rate Limit Proxy · 控制台",
+      dash_tag_gateway_console: "网关 · 控制台",
+      dash_strip_status: "状态",
+      dash_status_live: "运行中",
+      dash_status_offline: "离线",
+      dash_strip_lanes: "车道",
+      dash_strip_capacity: "容量",
+      dash_unit_rpm: "rpm",
+      dash_strip_uptime: "运行时长",
+      dash_strip_build: "构建",
+      dash_strip_held_back: "压制中",
+      dash_pressure_banner_head: "[ !! ] 上游在限制并发数，而不是速率",
+      dash_nav_overview: "总览",
+      dash_nav_models: "模型",
+      dash_nav_clients: "客户端",
+      dash_nav_savings: "节省",
+      dash_nav_capacity: "容量",
+      dash_nav_reliability: "可靠性",
+      dash_nav_settings: "设置",
+      dash_tile_requests: "请求数",
+      dash_tile_success_rate: "成功率",
+      dash_tile_throughput: "吞吐量",
+      dash_unit_req_per_min: "请求/分钟",
+      dash_tile_tokens_moved: "流转 Token",
+      dash_h_requests_over_time: "请求趋势",
+      dash_h_top_models: "热门模型",
+      dash_h_models_by_traffic: "模型 — 按流量",
+      dash_th_model: "模型",
+      dash_th_requests: "请求数",
+      dash_th_ttft: "TTFT",
+      dash_th_ttft_max: "TTFT 最大",
+      dash_th_tok_per_sec: "Tok/s",
+      dash_th_avg_latency: "平均延迟",
+      dash_th_truncated: "截断",
+      dash_th_tool_calls: "工具调用",
+      dash_th_prompt_tok: "输入 Token",
+      dash_th_compl_tok: "输出 Token",
+      dash_tile_avoided_spend: "节省支出",
+      dash_tile_tokens_served: "流转 Token",
+      dash_tile_actually_paid: "实际支出",
+      dash_h_savings_by_model: "按模型 — 累计，跨重启",
+      dash_th_in_usd_per_mtok: "输入 $/Mtok",
+      dash_th_out_usd_per_mtok: "输出 $/Mtok",
+      dash_th_avoided: "节省",
+      dash_h_clients_whos_calling: "客户端 — 调用方",
+      dash_th_client: "客户端",
+      dash_th_share: "占比",
+      dash_th_conv_depth: "对话深度",
+      dash_th_tools: "工具",
+      dash_th_output_cap: "输出上限",
+      dash_th_temp: "温度",
+      dash_tile_key_lanes: "密钥车道",
+      dash_tile_aggregate_ceiling: "总上限",
+      dash_tile_window: "窗口",
+      dash_unit_secs: "秒",
+      dash_h_traffic_per_lane: "各提供商车道流量",
+      dash_h_model_pressure: "模型压力",
+      dash_pressure_explain: "提供商对单个模型同时可运行的请求数设有上限。该上限由所有密钥共享，因此增加密钥无法提高它，故障转移也无法绕开它。在这里排队的请求不会消耗任何速率配额。",
+      dash_tile_errors: "错误",
+      dash_tile_in_flight: "进行中",
+      dash_tile_queue_wait: "排队等待",
+      dash_unit_ms_avg: "ms 均值",
+      dash_h_outcomes_by_status: "结果 — 按状态码",
+      dash_th_status: "状态",
+      dash_th_count: "次数",
+      dash_th_class: "类别",
+      dash_h_request_events: "请求经历了什么 — 重试、冷却、降载、拒绝",
+      dash_events_explain: "这些此前只会出现在日志里。一次被吸收的重试，意味着避免了一个客户端错误；冷却次数上升，则说明某个提供商正在施压。",
+      dash_h_streaming_vs_buffered: "流式与缓冲",
+      dash_h_providers: "提供商",
+      dash_ph_name: "名称",
+      dash_ph_base_url: "https://host（结尾的 /v1 会被去掉）",
+      dash_ph_first_api_key: "首个 API 密钥",
+      dash_title_protocol: "该上游使用的线路协议",
+      dash_title_rpm: "每分钟请求数",
+      dash_btn_add_provider: "添加提供商",
+      dash_h_provider_keys: "提供商密钥",
+      dash_ph_provider: "提供商",
+      dash_ph_api_key: "API 密钥",
+      dash_btn_add_key: "添加密钥",
+      dash_h_client_keys: "客户端密钥 — 你的工具链用它来认证",
+      dash_ph_label: "标签，例如 laptop",
+      dash_btn_mint_key: "生成密钥",
+      dash_h_virtual_models: "虚拟模型 — 一个名字，一组按序尝试的目标",
+      dash_ph_alias_name: "别名",
+      dash_ph_targets: "provider:model, provider:model（按顺序尝试）",
+      dash_btn_save_alias: "保存别名",
+      dash_h_operators: "操作员",
+      dash_ph_username: "用户名",
+      dash_ph_password: "密码（至少 10 个字符）",
+      dash_chk_admin: "管理员",
+      dash_btn_add_operator: "添加操作员",
+      dash_h_limits: "限制",
+      dash_lbl_max_inflight: "最大并发数",
+      dash_lbl_catalog_ttl: "目录缓存 TTL（秒）",
+      dash_lbl_history_days: "历史保留（天）",
+      dash_btn_save_limits: "保存限制",
+      dash_footer_telemetry: "llm-rate-limit-proxy · 内容盲遥测 — 只统计次数与大小，绝不接触提示词",
+      dash_uptime_dh: "{d}天{h}时",
+      dash_uptime_hm: "{h}时{m}分",
+      dash_uptime_m: "{m}分",
+      dash_empty_no_traffic: "还没有流量 — 把工具链指向 /v1 即可",
+      dash_chart_awaiting: "等待快照（每 5 分钟一个）…",
+      dash_chart_note: "{n} 个快照 · 累计请求 {min}–{max}",
+      dash_unit_seconds: "秒",
+      dash_unit_ms: "毫秒",
+      dash_chip_success: "成功",
+      dash_chip_error: "错误",
+      dash_empty_no_data: "暂无数据",
+      dash_max_prefix: "最大 {n}",
+      dash_empty_no_events: "一切正常，还没有异常",
+      dash_lbl_streaming: "流式",
+      dash_lbl_buffered: "缓冲",
+      dash_unit_req: "次",
+      dash_empty_no_lane_traffic: "尚无车道流量",
+      dash_per_key_ceilings: "单密钥上限：{list} rpm",
+      dash_n_models_one: "{n} 个模型",
+      dash_n_models_other: "{n} 个模型",
+      dash_pressure_item: "{model} 的并发上限为 {limit}（正在运行 {inflight}）",
+      dash_pressure_tail: " — 这些请求等待期间，下方的速率容量读数会偏低。",
+      dash_concurrent_ratio: "并发 {inflight} / {limit}",
+      dash_empty_no_pressure: "没有模型被压制",
+      dash_note_ok: "[ ok ] ",
+      dash_note_err: "[ !! ] ",
+      dash_err_request_failed: "请求失败（{status}）",
+      dash_note_key_minted: "客户端密钥已生成 — 请立即复制，服务器不会保存它",
+      dash_n_keys_one: "{n} 个密钥",
+      dash_n_keys_other: "{n} 个密钥",
+      dash_btn_remove: "删除",
+      dash_note_provider_removed: "提供商 {name} 已删除",
+      dash_sth_provider: "提供商",
+      dash_sth_base_url: "基础 URL",
+      dash_sth_protocol: "协议",
+      dash_sth_keys: "密钥数",
+      dash_empty_no_providers: "尚未配置提供商",
+      dash_state_enabled: "已启用",
+      dash_state_disabled: "已禁用",
+      dash_btn_disable: "禁用",
+      dash_btn_enable: "启用",
+      dash_note_key_toggled: "密钥 …{last4} {state}",
+      dash_note_key_removed: "密钥 …{last4} 已删除",
+      dash_sth_key: "密钥",
+      dash_sth_rpm: "rpm",
+      dash_sth_state: "状态",
+      dash_empty_no_provider_keys: "暂无提供商密钥",
+      dash_btn_revoke: "吊销",
+      dash_note_key_revoked: "客户端密钥 …{last4} 已吊销",
+      dash_sth_label: "标签",
+      dash_sth_owner: "所有者",
+      dash_empty_no_client_keys: "暂无客户端密钥 — 你的工具链需要一把",
+      dash_note_alias_removed: "别名 {name} 已删除",
+      dash_sth_name: "名称",
+      dash_sth_targets_order: "目标（按顺序尝试）",
+      dash_empty_no_virtual_models: "尚未定义虚拟模型",
+      dash_note_operator_removed: "操作员 {username} 已删除",
+      dash_sth_username: "用户名",
+      dash_sth_role: "角色",
+      dash_empty_only_you: "只有你（普通用户看不到列表）",
+      dash_note_saved: "已保存",
+      dash_empty_no_usage: "尚无用量记录。",
+      dash_savings_note: "按所示费率计算这些流量本应花费的金额，与之对照的是免费额度上实际支出的 $0。未配置费率的模型按默认费率 ${in}/${out} 计价。费率只是配置中的假设值，可在配置文件中修改；总计跨重启保留。",
+    },
+  };
+  let LANG = (() => {
+    try {
+      const v = localStorage.getItem("lrlp_lang");
+      if (v === "en" || v === "zh") return v;
+    } catch (_) { /* storage unavailable */ }
+    return (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  })();
+  function t(key, params) {
+    const table = I18N[LANG] || I18N.en;
+    let s = table[key] != null ? table[key] : (I18N.en[key] != null ? I18N.en[key] : key);
+    if (params) for (const [k, v] of Object.entries(params)) s = s.split("{" + k + "}").join(String(v));
+    return s;
+  }
+  function applyI18n() {
+    document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+    document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
+  }
+  $("lang-btn").addEventListener("click", () => {
+    LANG = LANG === "zh" ? "en" : "zh";
+    try { localStorage.setItem("lrlp_lang", LANG); } catch (_) { /* storage unavailable */ }
+    applyI18n();
+    renderAll();
+    setLive();
+  });
 
   let cfg = {}, stats = {}, hist = [], pressure = [], savings = {};
   const sortState = {}; // per-table
@@ -474,9 +841,9 @@
     const d = Math.floor(s / 86400); s %= 86400;
     const h = Math.floor(s / 3600); s %= 3600;
     const m = Math.floor(s / 60);
-    if (d) return d + "d " + h + "h";
-    if (h) return h + "h " + m + "m";
-    return m + "m";
+    if (d) return t("dash_uptime_dh", { d, h });
+    if (h) return t("dash_uptime_hm", { h, m });
+    return t("dash_uptime_m", { m });
   }
 
   function renderStrip() {
@@ -497,9 +864,9 @@
     return e;
   }
   function totalTokens() {
-    let t = 0;
-    for (const m of stats.models || []) t += (m.prompt_tokens || 0) + (m.completion_tokens || 0);
-    return t;
+    let sum = 0;
+    for (const m of stats.models || []) sum += (m.prompt_tokens || 0) + (m.completion_tokens || 0);
+    return sum;
   }
   function rpm() {
     // Derive from the last two history snapshots.
@@ -515,13 +882,13 @@
     $("t-succ").textContent = pct(sr);
     $("t-succ-bar").style.width = (sr * 100).toFixed(1) + "%";
     $("t-succ-bar").style.background = sr >= 0.999 ? "var(--ok)" : sr >= 0.95 ? "var(--warn)" : "var(--err)";
-    $("t-rpm").innerHTML = nfmt(rpm()) + "<small> req/min</small>";
+    $("t-rpm").innerHTML = nfmt(rpm()) + "<small> " + t("dash_unit_req_per_min") + "</small>";
     $("t-tok").textContent = nfmt(totalTokens());
 
     const top = [...(stats.models || [])].sort((a, b) => b.requests - a.requests).slice(0, 6);
     $("top-models").innerHTML = top.length
       ? top.map((m) => `<tr><td class="name">${esc(m.model)}</td><td class="num">${nfmt(m.requests)}</td></tr>`).join("")
-      : `<tr><td class="empty">No traffic yet — point a harness at /v1</td></tr>`;
+      : `<tr><td class="empty">${t("dash_empty_no_traffic")}</td></tr>`;
 
     drawChart();
   }
@@ -530,7 +897,7 @@
     const svg = $("chart"), W = 720, H = 180, pad = 6;
     const pts = hist.map((s) => s.total);
     if (pts.length < 2) {
-      svg.innerHTML = `<text x="12" y="26" fill="#6a7a91" font-size="12" font-family="var(--mono)">awaiting snapshots (every 5 min)…</text>`;
+      svg.innerHTML = `<text x="12" y="26" fill="#6a7a91" font-size="12" font-family="var(--mono)">${t("dash_chart_awaiting")}</text>`;
       $("chart-note").textContent = "";
       return;
     }
@@ -541,7 +908,7 @@
     pts.forEach((v, i) => { const X = pad + i * dx, Y = y(v); d += (i ? "L" : "M") + X.toFixed(1) + "," + Y.toFixed(1) + " "; area += "L" + X.toFixed(1) + "," + Y.toFixed(1) + " "; });
     area += `L${(pad + (pts.length - 1) * dx).toFixed(1)},${H - pad} Z`;
     svg.innerHTML = `<path class="fillarea" d="${area}"/><path class="spark" d="${d}"/>`;
-    $("chart-note").textContent = `${pts.length} snapshots · ${nfmt(min)}–${nfmt(max)} cumulative requests`;
+    $("chart-note").textContent = t("dash_chart_note", { n: pts.length, min: nfmt(min), max: nfmt(max) });
   }
 
   function sortRows(rows, key, tid) {
@@ -555,13 +922,13 @@
   }
 
   function bindSort(tid, rowsFn) {
-    const t = $(tid);
-    t.querySelectorAll("th[data-k]").forEach((th) => th.onclick = () => renderTable(tid, sortRows(rowsFn(), th.dataset.k, tid)));
+    const el = $(tid);
+    el.querySelectorAll("th[data-k]").forEach((th) => th.onclick = () => renderTable(tid, sortRows(rowsFn(), th.dataset.k, tid)));
   }
 
   // A latency reads better as "1.4 s" than as "1402 ms" past a second.
   const ms = (v) => !v ? "<span class=muted>–</span>"
-    : v >= 1000 ? (v / 1000).toFixed(1) + " s" : nfmt(v) + " ms";
+    : v >= 1000 ? (v / 1000).toFixed(1) + " " + t("dash_unit_seconds") : nfmt(v) + " " + t("dash_unit_ms");
 
   function renderTable(tid, rows) {
     const body = $(tid).querySelector("tbody");
@@ -596,11 +963,11 @@
       body.innerHTML = rows.length ? rows.map((s) => `<tr>
         <td class="name">${esc(s.status)}</td>
         <td class="num">${nfmt(s.count)}</td>
-        <td><span class="chip ${classOf(s.status)}">${classOf(s.status) === "ok" ? "success" : "error"}</span></td></tr>`).join("")
+        <td><span class="chip ${classOf(s.status)}">${classOf(s.status) === "ok" ? t("dash_chip_success") : t("dash_chip_error")}</span></td></tr>`).join("")
         : emptyRow(3);
     }
   }
-  const emptyRow = (n) => `<tr><td class="empty" colspan="${n}">No data yet</td></tr>`;
+  const emptyRow = (n) => `<tr><td class="empty" colspan="${n}">${t("dash_empty_no_data")}</td></tr>`;
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
   function renderModels() { renderTable("tbl-models", sortState["tbl-models"] ? sortRows(stats.models || [], sortState["tbl-models"].key, "tbl-models") : [...(stats.models || [])].sort((a, b) => b.requests - a.requests)); }
@@ -611,8 +978,8 @@
     $("r-active").textContent = nfmt(stats.active || 0);
     const q = stats.queue_wait || {};
     const qavg = q.count ? Math.round(q.sum / q.count) : 0;
-    $("r-qwait").innerHTML = nfmt(qavg) + "<small> ms avg</small>" +
-      (q.max ? ` <span class="muted">max ${nfmt(q.max)}</span>` : "");
+    $("r-qwait").innerHTML = nfmt(qavg) + "<small> " + t("dash_unit_ms_avg") + "</small>" +
+      (q.max ? ` <span class="muted">${t("dash_max_prefix", { n: nfmt(q.max) })}</span>` : "");
     renderTable("tbl-status", [...(stats.statuses || [])].sort((a, b) => b.count - a.count));
 
     const evs = [...(stats.events || [])].sort((a, b) => b.count - a.count);
@@ -620,28 +987,28 @@
     $("r-events").innerHTML = evs.length ? evs.map((e) => `<div class="lane">
         <span class="lbl">${esc(e.kind)}</span><span class="val">${nfmt(e.count)}</span>
         <div class="meter"><i style="width:${(e.count / worst * 100).toFixed(1)}%"></i></div>
-      </div>`).join("") : `<div class="empty">nothing has gone wrong yet</div>`;
+      </div>`).join("") : `<div class="empty">${t("dash_empty_no_events")}</div>`;
 
     const st = stats.streamed || 0, bf = stats.buffered || 0, tot = st + bf || 1;
     $("r-mix").innerHTML = `<div class="lane">
-        <span class="lbl">streaming</span><span class="val">${nfmt(st)} · ${pct(st / tot)}</span>
+        <span class="lbl">${t("dash_lbl_streaming")}</span><span class="val">${nfmt(st)} · ${pct(st / tot)}</span>
         <div class="meter"><i style="width:${(st / tot * 100).toFixed(1)}%"></i></div>
       </div><div class="lane">
-        <span class="lbl">buffered</span><span class="val">${nfmt(bf)} · ${pct(bf / tot)}</span>
+        <span class="lbl">${t("dash_lbl_buffered")}</span><span class="val">${nfmt(bf)} · ${pct(bf / tot)}</span>
         <div class="meter"><i style="width:${(bf / tot * 100).toFixed(1)}%"></i></div>
       </div>`;
   }
   function renderCapacity() {
     $("c-lanes").textContent = cfg.lanes ?? "–";
-    $("c-cap").innerHTML = nfmt(cfg.capacity_rpm) + "<small> rpm</small>";
-    $("c-win").innerHTML = (cfg.provider_window_secs ?? "–") + "<small> s</small>";
+    $("c-cap").innerHTML = nfmt(cfg.capacity_rpm) + "<small> " + t("dash_unit_rpm") + "</small>";
+    $("c-win").innerHTML = (cfg.provider_window_secs ?? "–") + "<small> " + t("dash_unit_secs") + "</small>";
     const lanes = [...(stats.lanes || [])].sort((a, b) => b.requests - a.requests);
     const max = Math.max(1, ...lanes.map((l) => l.requests));
     $("lanes").innerHTML = lanes.length ? lanes.map((l) => `<div class="lane">
-      <span class="lbl">${esc(l.provider)}</span><span class="val">${nfmt(l.requests)} req</span>
+      <span class="lbl">${esc(l.provider)}</span><span class="val">${nfmt(l.requests)} ${t("dash_unit_req")}</span>
       <div class="meter"><i style="width:${(l.requests / max * 100).toFixed(1)}%"></i></div></div>`).join("")
-      : `<div class="empty">No lane traffic yet</div>`;
-    $("lanes-note").textContent = cfg.rpms ? "per-key ceilings: " + cfg.rpms.join(" / ") + " rpm" : "";
+      : `<div class="empty">${t("dash_empty_no_lane_traffic")}</div>`;
+    $("lanes-note").textContent = cfg.rpms ? t("dash_per_key_ceilings", { list: cfg.rpms.join(" / ") }) : "";
     renderPressure();
   }
 
@@ -650,18 +1017,18 @@
     $("s-pressure-wrap").classList.toggle("hidden", !held);
     $("pressure-banner").classList.toggle("hidden", !held);
     if (held) {
-      $("s-pressure").textContent = held + (held === 1 ? " model" : " models");
+      $("s-pressure").textContent = held === 1 ? t("dash_n_models_one", { n: held }) : t("dash_n_models_other", { n: held });
       $("pressure-banner-text").textContent =
-        pressure.map((p) => `${p.model} is capped at ${p.limit} concurrent (${p.inflight} running)`).join(" · ")
-        + " — rate capacity below will read low while these wait.";
+        pressure.map((p) => t("dash_pressure_item", { model: p.model, limit: p.limit, inflight: p.inflight })).join(" · ")
+        + t("dash_pressure_tail");
     }
     $("pressure").innerHTML = held
       ? pressure.map((p) => `<div class="lane">
           <span class="lbl">${esc(p.model)}</span>
-          <span class="val">${nfmt(p.inflight)} / ${nfmt(p.limit)} concurrent</span>
+          <span class="val">${t("dash_concurrent_ratio", { inflight: nfmt(p.inflight), limit: nfmt(p.limit) })}</span>
           <div class="meter"><i style="width:${Math.min(100, p.inflight / Math.max(1, p.limit) * 100).toFixed(1)}%"></i></div>
         </div>`).join("")
-      : `<div class="empty">No model is being held back</div>`;
+      : `<div class="empty">${t("dash_empty_no_pressure")}</div>`;
   }
 
 
@@ -673,7 +1040,7 @@
     const el = $("cfg-note");
     el.classList.remove("hidden");
     el.style.borderColor = kind === "err" ? "var(--err)" : "var(--accent-d)";
-    $("cfg-note-head").textContent = (kind === "err" ? "[ !! ] " : "[ ok ] ") + head;
+    $("cfg-note-head").textContent = (kind === "err" ? t("dash_note_err") : t("dash_note_ok")) + head;
     $("cfg-note-head").style.color = kind === "err" ? "var(--err)" : "var(--accent)";
     $("cfg-note-body").innerHTML = body || "";
   }
@@ -687,7 +1054,7 @@
     let d = null;
     try { d = await r.json(); } catch (_) { /* empty body */ }
     if (!r.ok) {
-      note("err", d?.error?.message || `request failed (${r.status})`, "");
+      note("err", d?.error?.message || t("dash_err_request_failed", { status: r.status }), "");
       return null;
     }
     return d ?? {};
@@ -709,10 +1076,10 @@
   }
 
   function table(rows, cols) {
-    const t = document.createElement("table");
+    const tbl = document.createElement("table");
     const head = document.createElement("thead");
     head.innerHTML = "<tr>" + cols.map((c) => `<th>${esc(c)}</th>`).join("") + "</tr>";
-    t.appendChild(head);
+    tbl.appendChild(head);
     const body = document.createElement("tbody");
     for (const cells of rows) {
       const tr = document.createElement("tr");
@@ -724,8 +1091,8 @@
       }
       body.appendChild(tr);
     }
-    t.appendChild(body);
-    return t;
+    tbl.appendChild(body);
+    return tbl;
   }
 
   function fill(id, node, emptyMsg) {
@@ -740,7 +1107,7 @@
     if (!d) return;
     // A minted secret is returned exactly once; show it until the operator
     // navigates away rather than burying it in a toast that vanishes.
-    if (d.key) note("ok", "client key minted — copy it now, it is not stored",
+    if (d.key) note("ok", t("dash_note_key_minted"),
                     `<span class="secret">${esc(d.key)}</span>`);
     else note("ok", okMsg, "");
     await loadSettings();
@@ -753,48 +1120,48 @@
     const provs = cfg2.providers || [];
     fill("cfg-providers", provs.length ? table(provs.map((p) => [
       p.name, p.base_url, p.protocol || "openai",
-      `${p.keys.length} key${p.keys.length === 1 ? "" : "s"}`,
-      actionBtn("remove", true, () => act("/api/settings/providers",
-        { action: "remove", name: p.name }, `provider ${p.name} removed`)),
-    ]), ["provider", "base url", "protocol", "keys", ""]) : null, "no providers configured");
+      p.keys.length === 1 ? t("dash_n_keys_one", { n: p.keys.length }) : t("dash_n_keys_other", { n: p.keys.length }),
+      actionBtn(t("dash_btn_remove"), true, () => act("/api/settings/providers",
+        { action: "remove", name: p.name }, t("dash_note_provider_removed", { name: p.name }))),
+    ]), [t("dash_sth_provider"), t("dash_sth_base_url"), t("dash_sth_protocol"), t("dash_sth_keys"), ""]) : null, t("dash_empty_no_providers"));
 
     const keyRows = [];
     for (const p of provs) {
       p.keys.forEach((k, i) => keyRows.push([
-        p.name, "…" + k.last4, String(k.rpm), k.enabled ? "enabled" : "disabled",
-        actionBtn(k.enabled ? "disable" : "enable", k.enabled, () =>
+        p.name, "…" + k.last4, String(k.rpm), k.enabled ? t("dash_state_enabled") : t("dash_state_disabled"),
+        actionBtn(k.enabled ? t("dash_btn_disable") : t("dash_btn_enable"), k.enabled, () =>
           act("/api/settings/provider-keys",
               { action: "update", provider: p.name, index: i, enabled: !k.enabled },
-              `key …${k.last4} ${k.enabled ? "disabled" : "enabled"}`)),
-        actionBtn("remove", true, () =>
+              t("dash_note_key_toggled", { last4: k.last4, state: k.enabled ? t("dash_state_disabled") : t("dash_state_enabled") }))),
+        actionBtn(t("dash_btn_remove"), true, () =>
           act("/api/settings/provider-keys", { action: "remove", provider: p.name, index: i },
-              `key …${k.last4} removed`)),
+              t("dash_note_key_removed", { last4: k.last4 }))),
       ]));
     }
     fill("cfg-keys", keyRows.length ? table(keyRows,
-      ["provider", "key", "rpm", "state", "", ""]) : null, "no provider keys");
+      [t("dash_sth_provider"), t("dash_sth_key"), t("dash_sth_rpm"), t("dash_sth_state"), "", ""]) : null, t("dash_empty_no_provider_keys"));
 
     const cls = cfg2.clients || [];
     fill("cfg-clients", cls.length ? table(cls.map((c) => [
       c.label, "…" + c.last4, c.owner || "—",
-      actionBtn("revoke", true, () => act("/api/settings/clients",
-        { action: "revoke", last4: c.last4 }, `client key …${c.last4} revoked`)),
-    ]), ["label", "key", "owner", ""]) : null, "no client keys — your harness needs one");
+      actionBtn(t("dash_btn_revoke"), true, () => act("/api/settings/clients",
+        { action: "revoke", last4: c.last4 }, t("dash_note_key_revoked", { last4: c.last4 }))),
+    ]), [t("dash_sth_label"), t("dash_sth_key"), t("dash_sth_owner"), ""]) : null, t("dash_empty_no_client_keys"));
 
     const als = cfg2.aliases || [];
     fill("cfg-aliases", als.length ? table(als.map((a) => [
-      a.name, a.targets.map((t) => `${t.provider}:${t.model}`).join("  →  "),
-      actionBtn("remove", true, () => act("/api/settings/aliases",
-        { action: "remove", name: a.name }, `alias ${a.name} removed`)),
-    ]), ["name", "targets, tried in order", ""]) : null, "no virtual models defined");
+      a.name, a.targets.map((tgt) => `${tgt.provider}:${tgt.model}`).join("  →  "),
+      actionBtn(t("dash_btn_remove"), true, () => act("/api/settings/aliases",
+        { action: "remove", name: a.name }, t("dash_note_alias_removed", { name: a.name }))),
+    ]), [t("dash_sth_name"), t("dash_sth_targets_order"), ""]) : null, t("dash_empty_no_virtual_models"));
 
     const us = cfg2.users || [];
     fill("cfg-users", us.length ? table(us.map((u) => [
       u.username, u.role,
-      u.role === "superuser" ? "" : actionBtn("remove", true, () =>
+      u.role === "superuser" ? "" : actionBtn(t("dash_btn_remove"), true, () =>
         act("/api/settings/users", { action: "remove", username: u.username },
-            `operator ${u.username} removed`)),
-    ]), ["username", "role", ""]) : null, "only you (a plain user sees no list)");
+            t("dash_note_operator_removed", { username: u.username }))),
+    ]), [t("dash_sth_username"), t("dash_sth_role"), ""]) : null, t("dash_empty_only_you"));
 
     const st = cfg2.settings || {};
     if ($("lim-inflight").value === "") $("lim-inflight").value = st.max_inflight ?? "";
@@ -816,12 +1183,12 @@
       if (f.dataset.action) payload.action = f.dataset.action;
       if (f.querySelector("[name=admin]")) payload.admin = f.querySelector("[name=admin]").checked;
       if (f.dataset.targets) {
-        payload.targets = String(data.targets || "").split(",").map((t) => {
-          const [provider, ...rest] = t.trim().split(":");
+        payload.targets = String(data.targets || "").split(",").map((seg) => {
+          const [provider, ...rest] = seg.trim().split(":");
           return { provider: provider.trim(), model: rest.join(":").trim() };
-        }).filter((t) => t.provider && t.model);
+        }).filter((seg) => seg.provider && seg.model);
       }
-      await act(f.dataset.post, payload, "saved");
+      await act(f.dataset.post, payload, t("dash_note_saved"));
       f.querySelectorAll("input:not([type=number])").forEach((i) => { i.value = ""; });
     });
   });
@@ -855,13 +1222,11 @@
       <td class="num muted">${r.input_per_mtok.toFixed(2)}</td>
       <td class="num muted">${r.output_per_mtok.toFixed(2)}</td>
       <td class="num">${usd(r.usd)}</td>
-    </tr>`).join("") : `<tr><td colspan="7" class="muted">No usage recorded yet.</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="7" class="muted">${t("dash_empty_no_usage")}</td></tr>`;
 
     const d = savings && savings.default_rate;
     $("sv-note").textContent = d
-      ? `What this traffic would have cost at the rates shown, against $0 actually spent on free tiers. `
-        + `Models without a configured rate are priced at the $${d.input_per_mtok.toFixed(2)}/$${d.output_per_mtok.toFixed(2)} default. `
-        + `Rates are assumptions and editable in config; totals persist across restarts.`
+      ? t("dash_savings_note", { in: d.input_per_mtok.toFixed(2), out: d.output_per_mtok.toFixed(2) })
       : "";
   }
 
@@ -874,13 +1239,19 @@
   tabs.addEventListener("click", (e) => {
     const b = e.target.closest("button[data-tab]"); if (!b) return;
     tabs.querySelectorAll("button").forEach((x) => x.setAttribute("aria-selected", x === b));
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== b.dataset.tab));
+    document.querySelectorAll(".tab").forEach((sec) => sec.classList.toggle("hidden", sec.id !== b.dataset.tab));
     if (b.dataset.tab === "settings" && !cfg2) loadSettings();
   });
 
   bindSort("tbl-models", () => stats.models || []);
   bindSort("tbl-clients", () => stats.clients || []);
   bindSort("tbl-status", () => stats.statuses || []);
+
+  let liveState = "live";
+  function setLive() {
+    $("s-live").textContent = t(liveState === "live" ? "dash_status_live" : "dash_status_offline");
+    $("s-live").style.color = liveState === "live" ? "" : "var(--err)";
+  }
 
   async function refresh() {
     try {
@@ -890,14 +1261,17 @@
       ]);
       if (!c) return; // redirected to login
       cfg = c; stats = s; hist = h || []; pressure = (p && p.pressured) || []; savings = v || {};
-      $("s-live").textContent = "live";
+      liveState = "live";
+      setLive();
       renderAll();
     } catch (err) {
-      $("s-live").textContent = "offline";
-      $("s-live").style.color = "var(--err)";
+      liveState = "offline";
+      setLive();
     }
   }
 
+  applyI18n();
+  setLive();
   refresh();
   setInterval(refresh, 3000);
 })();
