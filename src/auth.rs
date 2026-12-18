@@ -378,6 +378,7 @@ const LOGIN_HTML: &str = r#"<!doctype html><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1">
 <title data-i18n="auth_title">LLM Rate Limit Proxy — Sign in</title>
 <style>
+  *{box-sizing:border-box}
   body{font-family:ui-monospace,Menlo,Consolas,monospace;margin:60px auto;max-width:420px;padding:0 16px;line-height:1.55}
   input,button{font:inherit;width:100%;padding:5px 7px;margin-top:2px}
   button{margin-top:8px;cursor:pointer}

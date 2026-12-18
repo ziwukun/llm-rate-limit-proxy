@@ -104,7 +104,6 @@
   .tile.accent .v { color: var(--accent); }
 
   section.grid { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 8px; }
-  @media (max-width: 820px) { section.grid { grid-template-columns: 1fr; } nav { overflow-x: auto; } }
   .card { padding: 0 0 10px; }
   .card h2 {
     font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--ink-2);
@@ -114,6 +113,11 @@
   .card h2::before { content: "\2500\2500 "; color: var(--dim); }
   .card > *:not(h2) { margin-left: 12px; margin-right: 12px; }
   .card > table { width: calc(100% - 24px); }
+  /* Same arithmetic as the table rule: width:100% resolves against the card's
+     content box, not content-minus-margins, so an unadjusted svg paints past
+     its own side margins — invisible on a dark card until it pushes a
+     scrollbar on a narrow one. */
+  .card > svg { width: calc(100% - 24px); }
 
   /* --- dense tables ------------------------------------------------------ */
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -227,6 +231,30 @@
     border-radius: 0; transition: color .12s, border-color .12s; flex: none;
   }
   .langbtn:hover { color: var(--accent); border-color: var(--accent); }
+
+  /* --- small screens: phones ----------------------------------------------
+     Kept last in the stylesheet on purpose: it overrides the base rules above
+     at the same specificity, so source order is what makes it win. */
+  @media (max-width: 820px) {
+    section.grid { grid-template-columns: 1fr; }
+    nav { overflow-x: auto; }
+    .wrap { padding: 0 10px 32px; }
+    header { gap: 8px 10px; }
+    /* Dense tables stay dense — they scroll inside their card instead of
+       stretching the page sideways. */
+    table { display: block; overflow-x: auto; }
+    .card > table { width: calc(100% - 24px); }
+    /* iOS Safari zooms the whole page when an input smaller than 16px takes
+       focus; 12px is fine under a cursor, not under a thumb. The larger font
+       also inflates the inputs' `size`-based intrinsic width past the viewport,
+       so cap it. */
+    form.row input[type=text], form.row input:not([type]),
+    form.row input[type=password], form.row input[type=number],
+    form.row select { font-size: 16px; max-width: 100%; }
+    /* Fingertips are bigger than cursors. */
+    nav button { padding: 10px 12px; }
+    form.row button, .rowbtn { padding: 8px 14px; }
+  }
 </style>
 
 <div class="wrap">
@@ -276,7 +304,7 @@
     <section class="grid">
       <div class="panel card">
         <h2 data-i18n="dash_h_requests_over_time">Requests over time</h2>
-        <svg id="chart" viewBox="0 0 720 180" preserveAspectRatio="none" style="width:100%;height:180px"></svg>
+        <svg id="chart" viewBox="0 0 720 180" preserveAspectRatio="none" style="height:180px"></svg>
         <div class="muted" id="chart-note" style="font-size:11px;margin-top:6px"></div>
       </div>
       <div class="panel card">

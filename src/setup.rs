@@ -17,6 +17,7 @@ const SETUP_HTML: &str = r#"<!doctype html><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1">
 <title data-i18n="setup_title">LLM Rate Limit Proxy — Setup</title>
 <style>
+  *{box-sizing:border-box}
   body{font-family:ui-monospace,Menlo,Consolas,monospace;margin:40px auto;max-width:560px;padding:0 16px;line-height:1.55}
   input,select,button{font:inherit}
   input{width:100%;padding:5px 7px;margin-top:2px}
@@ -172,6 +173,7 @@ const READY_HTML: &str = r#"<!doctype html><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1">
 <title data-i18n="ready_title">LLM Rate Limit Proxy — Ready</title>
 <style>
+  *{box-sizing:border-box}
   body{font-family:ui-monospace,Menlo,Consolas,monospace;margin:40px auto;max-width:560px;padding:0 16px;line-height:1.55}
   pre{background:#f4f4f4;padding:8px 10px;word-break:break-all;white-space:pre-wrap}
   .langbtn{position:fixed;top:12px;right:14px;background:none;border:1px solid #888;color:#555;font-size:11px;padding:3px 9px;cursor:pointer}
