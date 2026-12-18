@@ -448,11 +448,16 @@ async fn fetch_catalog(
     provider: &str,
     deadline: Option<Instant>,
 ) -> Option<Vec<serde_json::Value>> {
+    // It waits on the same lanes a chat request does, so it counts as waiting
+    // on the live gauge too — otherwise a saturated pool shows a catalog poll
+    // as "running" while it paces.
+    let _queued = state.metrics.track_queued();
     let permit = with_deadline(
         deadline,
         state.dispatch.acquire_for(Some(provider), &[], None, None),
     )
     .await??;
+    drop(_queued);
     let rb = state.http.get(format!("{}/v1/models", permit.base_url));
     let rb = match permit.protocol {
         Protocol::OpenAi => rb.header("authorization", format!("Bearer {}", permit.key)),
@@ -675,6 +680,9 @@ pub async fn handle(
     let mut excluded: Vec<usize> = Vec::new();
     for (i, step) in plan.iter().enumerate() {
         let is_last = i == last;
+        // From here until a lane grants a slot this request is waiting, which is
+        // the number the live dashboard charts as "queued".
+        let _queued = state.metrics.track_queued();
         // Model pressure is gated before the rate slot: a request that cannot run
         // yet shouldn't be holding a key's budget while it waits.
         let step_model = step.model.as_deref().unwrap_or(&model_label);
@@ -700,6 +708,7 @@ pub async fn handle(
             Some(None) => continue, // no eligible lane for this target
             Some(Some(p)) => p,
         };
+        drop(_queued);
         // Distinguishes "our pool is the bottleneck" from "the provider is
         // slow" — end to end they look identical.
         state
@@ -1052,6 +1061,8 @@ async fn stream_proxy(
     let mut retried_plain = false;
     for (i, step) in plan.iter().enumerate() {
         let is_last = i == last;
+        // Same waiting window as the buffered path: gate plus lane, charted live.
+        let _queued = state.metrics.track_queued();
         // Heartbeat while waiting on model pressure: the 200 is already committed,
         // so a silent wait here would look like a hung stream to the client.
         let step_model = step.model.as_deref().unwrap_or(&model);
@@ -1088,6 +1099,7 @@ async fn stream_proxy(
                 return;
             }
         };
+        drop(_queued);
         // The send time comes back with the response so time-to-first-token is
         // measured from the attempt that actually produced it, not from the
         // first attempt of a step that retried.

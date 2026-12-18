@@ -92,6 +92,11 @@ pub struct Metrics {
     buffered: AtomicU64,
     /// Requests in flight right now.
     active: AtomicU64,
+    /// Requests waiting for a slot right now — on the model-pressure gate or on
+    /// a rate lane. Distinct from `queue_wait_ms`, which remembers how long past
+    /// requests waited: this one answers "how backed up is it at this moment",
+    /// which is what an operator watching a stall actually wants to see move.
+    queued: AtomicU64,
 }
 
 impl Metrics {
@@ -219,6 +224,13 @@ impl Metrics {
     pub fn track_active(&self) -> ActiveGuard<'_> {
         self.active.fetch_add(1, Ordering::Relaxed);
         ActiveGuard(&self.active)
+    }
+
+    /// Same guard pattern for the waiting gauge: a request that stops waiting by
+    /// any path — granted a slot, shed, deadline, client gone — decrements.
+    pub fn track_queued(&self) -> QueuedGuard<'_> {
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        QueuedGuard(&self.queued)
     }
 
     /// Cumulative count of all requests recorded so far.
@@ -365,6 +377,14 @@ impl Metrics {
             "llm_rate_limit_proxy_active_requests {}\n",
             self.active.load(Ordering::Relaxed)
         ));
+        out.push_str(
+            "# HELP llm_rate_limit_proxy_queued_requests Requests waiting for a model gate or rate lane right now.\n",
+        );
+        out.push_str("# TYPE llm_rate_limit_proxy_queued_requests gauge\n");
+        out.push_str(&format!(
+            "llm_rate_limit_proxy_queued_requests {}\n",
+            self.queued.load(Ordering::Relaxed)
+        ));
         out
     }
 
@@ -444,6 +464,11 @@ impl Metrics {
                 .collect(),
             queue_wait: *self.queue_wait_ms.lock().unwrap(),
             active: self.active.load(Ordering::Relaxed),
+            queued: self.queued.load(Ordering::Relaxed),
+            // Filled in by the caller, which owns the inflight counter and the
+            // settings: metrics only sees its own half of the picture.
+            inflight: 0,
+            max_inflight: 0,
             streamed: self.streamed.load(Ordering::Relaxed),
             buffered: self.buffered.load(Ordering::Relaxed),
             events: self
@@ -482,6 +507,15 @@ impl Drop for ActiveGuard<'_> {
     }
 }
 
+/// Holds one waiting-request slot; decrements on drop.
+pub struct QueuedGuard<'a>(&'a AtomicU64);
+
+impl Drop for QueuedGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Serialize)]
 pub struct Stats {
     pub total: u64,
@@ -491,6 +525,13 @@ pub struct Stats {
     pub lanes: Vec<LaneStat>,
     pub queue_wait: Summary,
     pub active: u64,
+    /// Requests waiting for a slot (model gate or rate lane) right now.
+    pub queued: u64,
+    /// Concurrency slots held right now, including committed streams. Filled in
+    /// by the API layer, which owns the counter.
+    pub inflight: u64,
+    /// The configured `max_inflight` cap. Filled in by the API layer.
+    pub max_inflight: u64,
     pub streamed: u64,
     pub buffered: u64,
     pub events: Vec<EventStat>,
@@ -676,6 +717,23 @@ mod tests {
             assert_eq!(m.stats().active, 2);
         }
         assert_eq!(m.stats().active, 0, "guards must decrement on drop");
+    }
+
+    #[test]
+    fn the_queued_gauge_cannot_leak() {
+        let m = Metrics::default();
+        {
+            let _a = m.track_queued();
+            assert_eq!(m.stats().queued, 1);
+            let _b = m.track_queued();
+            assert_eq!(m.stats().queued, 2);
+        }
+        assert_eq!(m.stats().queued, 0, "guards must decrement on drop");
+        assert!(
+            m.render()
+                .contains("llm_rate_limit_proxy_queued_requests 0"),
+            "the gauge must reach Prometheus too"
+        );
     }
 
     #[test]

@@ -1506,9 +1506,90 @@ async fn the_new_measurements_are_actually_recorded() {
         "llm_rate_limit_proxy_events_total",
         "llm_rate_limit_proxy_stream_requests_total",
         "llm_rate_limit_proxy_active_requests",
+        "llm_rate_limit_proxy_queued_requests",
     ] {
         assert!(prom.contains(family), "{family} missing from /metrics");
     }
+}
+
+/// The live concurrency chart reads `inflight / max_inflight / queued` off
+/// /api/stats. A gauge that compiles, exposes, and reads zero forever is the
+/// same as no chart, so this drives a real queue — two concurrent requests
+/// against a lane that admits one — and asserts the gauges move while the
+/// second waits, then return to rest once both finish.
+#[tokio::test]
+async fn live_concurrency_gauges_move_and_reset() {
+    let mock = support::start_slow_mock(Duration::from_millis(1200)).await;
+    let s = Server::start_with_env(&[(
+        "LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS",
+        "3000",
+    )])
+    .await;
+    let key = s
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1")
+        .await;
+
+    // One lane admitting one request per window: the second caller must queue.
+    s.login("admin", "password123").await;
+    settings_post(
+        &s,
+        "/api/settings/provider-keys",
+        serde_json::json!({"action": "add", "provider": "mock", "key": "solo", "rpm": 1}),
+    )
+    .await;
+    settings_post(
+        &s,
+        "/api/settings/provider-keys",
+        serde_json::json!({"action": "remove", "provider": "mock", "index": 0}),
+    )
+    .await;
+    settings_post(
+        &s,
+        "/api/settings/limits",
+        serde_json::json!({"max_inflight": 4}),
+    )
+    .await;
+
+    let fire = |client: reqwest::Client, url: String, auth: String, body: String| async move {
+        client
+            .post(&url)
+            .header("authorization", auth)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+    };
+    let url = format!("{}/v1/chat/completions", s.base_url);
+    let auth = format!("Bearer {key}");
+    let body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#.to_string();
+    let fa = tokio::spawn(fire(
+        s.client.clone(),
+        url.clone(),
+        auth.clone(),
+        body.clone(),
+    ));
+    let fb = tokio::spawn(fire(s.client.clone(), url, auth, body));
+
+    let mut mid = None;
+    for _ in 0..30 {
+        let st: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+        if st["queued"].as_u64().unwrap_or(0) >= 1 && st["inflight"].as_u64().unwrap_or(0) >= 2 {
+            mid = Some(st);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mid = mid.expect("a queued, in-flight request was never observable");
+    assert_eq!(mid["max_inflight"], 4, "the configured cap must reach stats");
+
+    let (ra, rb) = tokio::join!(fa, fb);
+    assert_eq!(ra.unwrap().status(), 200);
+    assert_eq!(rb.unwrap().status(), 200);
+
+    let fin: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+    assert_eq!(fin["queued"], 0, "the waiting gauge leaked: {fin}");
+    assert_eq!(fin["inflight"], 0, "the concurrency gauge leaked: {fin}");
 }
 
 /// An unauthorized attempt should be countable — it is the signal that someone

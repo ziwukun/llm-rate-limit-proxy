@@ -151,6 +151,33 @@
   svg .spark { fill: none; stroke: var(--accent); stroke-width: 1.4; }
   svg .fillarea { fill: rgba(240,136,62,.09); }
 
+  /* --- live concurrency chart -------------------------------------------- */
+  /* Series pair validated for the dark panel (CVD ΔE 22, normal ΔE 26.9):
+     deep orange for work done, blue for work waiting. The two must never be
+     told apart by hue alone either — the stacked order and labelled readout
+     carry identity too. */
+  .livebar { display: flex; align-items: baseline; gap: 6px 16px; flex-wrap: wrap; padding: 4px 0 8px; }
+  .livebar .k { color: var(--dim); font-size: 11px; }
+  .livebar b { font-size: 16px; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .sw { width: 9px; height: 9px; display: inline-block; align-self: center; }
+  .sw.run  { background: #d96f2b; }
+  .sw.wait { background: #4596cf; }
+  .sw.cap  { width: 14px; height: 0; background: none; border-top: 2px dashed var(--dim); }
+  .livetip {
+    position: absolute; top: 6px; pointer-events: none; z-index: 5;
+    background: var(--panel-2); border: 1px solid var(--line-2);
+    padding: 4px 8px; font-size: 11px; color: var(--ink); white-space: nowrap;
+  }
+  svg .lrun-fill  { fill: rgba(217,111,43,.16); }
+  svg .lwait-fill { fill: rgba(69,150,207,.22); }
+  svg .lrun-line  { fill: none; stroke: #d96f2b; stroke-width: 1.6; }
+  svg .lwait-line { fill: none; stroke: #4596cf; stroke-width: 1.6; }
+  /* 2px surface-coloured gap between the stacked bands */
+  svg .lgap { fill: none; stroke: var(--panel); stroke-width: 2; }
+  svg .lcap { stroke: var(--dim); stroke-width: 1; stroke-dasharray: 5 4; }
+  svg .lcap.hit { stroke: var(--err); }
+  svg .lcross { stroke: var(--line-2); stroke-width: 1; }
+
   .empty { color: var(--dim); padding: 16px 0; font-size: 12px; }
   .empty::before { content: "\2014 "; }
   .hidden { display: none; }
@@ -257,6 +284,25 @@
         <table><tbody id="top-models"></tbody></table>
       </div>
     </section>
+    <!--
+      Live concurrency, sampled every second from /api/stats — deliberately not
+      the 5-minute history snapshots the chart above runs on. "Used / cap /
+      waiting" is a question about right now: an operator watching a stall needs
+      to see the waiting band rise as it happens, not three snapshots later.
+    -->
+    <div class="panel card" style="margin-top:8px">
+      <h2 data-i18n="dash_h_live_concurrency">Live concurrency — running / waiting / cap</h2>
+      <div class="livebar">
+        <span class="sw run"></span><span class="k" data-i18n="dash_live_running">running</span><b id="lv-run">0</b>
+        <span class="sw wait"></span><span class="k" data-i18n="dash_live_waiting">waiting</span><b id="lv-wait">0</b>
+        <span class="sw cap"></span><span class="k" data-i18n="dash_live_cap">cap</span><b id="lv-cap">–</b>
+        <span class="tag" id="lv-note" style="margin-left:auto"></span>
+      </div>
+      <div id="live-wrap" style="position:relative">
+        <svg id="livechart" viewBox="0 0 720 150" preserveAspectRatio="none" style="width:100%;height:150px"></svg>
+        <div id="live-tip" class="livetip hidden"></div>
+      </div>
+    </div>
   </div>
 
   <!-- MODELS -->
@@ -364,8 +410,6 @@
         <tbody></tbody>
       </table>
     </div>
-  </div>
-
 
     <div class="panel card" style="margin-top:8px">
       <h2 data-i18n="dash_h_request_events">What happened to requests — retries, benches, sheds, refusals</h2>
@@ -497,6 +541,14 @@
       dash_tile_tokens_moved: "Tokens moved",
       dash_h_requests_over_time: "Requests over time",
       dash_h_top_models: "Top models",
+      dash_h_live_concurrency: "Live concurrency — running / waiting / cap",
+      dash_live_running: "running",
+      dash_live_waiting: "waiting",
+      dash_live_cap: "cap",
+      dash_live_note: "1 s sampling · rolling 3 min · {n} samples",
+      dash_live_awaiting: "awaiting samples (1 s poll)…",
+      dash_live_ago: "{s}s ago",
+      dash_live_tip: "{ago} · running {r} · waiting {q} · in flight {t}",
       dash_h_models_by_traffic: "Models — by traffic",
       dash_th_model: "Model",
       dash_th_requests: "Requests",
@@ -661,6 +713,14 @@
       dash_tile_tokens_moved: "流转 Token",
       dash_h_requests_over_time: "请求趋势",
       dash_h_top_models: "热门模型",
+      dash_h_live_concurrency: "实时并发 — 处理中 / 等待 / 上限",
+      dash_live_running: "处理中",
+      dash_live_waiting: "等待",
+      dash_live_cap: "上限",
+      dash_live_note: "每秒采样 · 滚动 3 分钟 · 已采 {n} 点",
+      dash_live_awaiting: "等待采样（每秒一次）…",
+      dash_live_ago: "{s} 秒前",
+      dash_live_tip: "{ago} · 处理中 {r} · 等待 {q} · 占用 {t}",
       dash_h_models_by_traffic: "模型 — 按流量",
       dash_th_model: "模型",
       dash_th_requests: "请求数",
@@ -909,6 +969,124 @@
     area += `L${(pad + (pts.length - 1) * dx).toFixed(1)},${H - pad} Z`;
     svg.innerHTML = `<path class="fillarea" d="${area}"/><path class="spark" d="${d}"/>`;
     $("chart-note").textContent = t("dash_chart_note", { n: pts.length, min: nfmt(min), max: nfmt(max) });
+  }
+
+  // --- live concurrency chart ----------------------------------------------
+  // One sample per second from /api/stats, kept in a fixed-width ring so the
+  // chart scrolls rather than stretches. `inf` = concurrency slots held
+  // (incl. committed streams and requests still waiting), `q` = the waiting
+  // subset, `max` = the configured cap. Identity never rides on hue alone:
+  // stack order, the labelled readout, and the tooltip all repeat it.
+  const LIVE = { buf: [], cap: 180, hover: null };
+  const LIVE_W = 720, LIVE_H = 150, LIVE_PAD = 8;
+
+  function liveX(i) {
+    return LIVE_W - LIVE_PAD - (LIVE.buf.length - 1 - i) * ((LIVE_W - LIVE_PAD * 2) / (LIVE.cap - 1));
+  }
+
+  function drawLive() {
+    const svg = $("livechart"), buf = LIVE.buf;
+    const last = buf[buf.length - 1] || { inf: 0, q: 0, max: 0 };
+    $("lv-run").textContent = nfmt(Math.max(0, last.inf - last.q));
+    $("lv-wait").textContent = nfmt(last.q);
+    $("lv-cap").textContent = nfmt(last.max);
+    $("lv-note").textContent = t("dash_live_note", { n: buf.length });
+    // Two points make a line: with fewer the paths degenerate to nothing, so
+    // say so instead of rendering a blank panel behind a populated readout.
+    if (buf.length < 2) {
+      svg.innerHTML = `<text x="12" y="26" fill="#6a7a91" font-size="12" font-family="var(--mono)">${t("dash_live_awaiting")}</text>`;
+      $("live-tip").classList.add("hidden");
+      return;
+    }
+    const peak = Math.max(1, last.max || 0, ...buf.map((s) => s.inf));
+    const y = (v) => LIVE_H - LIVE_PAD - (v / peak) * (LIVE_H - LIVE_PAD * 2);
+    const pts = buf.map((s, i) => {
+      const run = Math.max(0, s.inf - s.q);
+      return { x: liveX(i).toFixed(1), run, tot: run + s.q };
+    });
+    const walk = (key) => pts.map((p, i) => (i ? "L" : "M") + p.x + "," + y(p[key]).toFixed(1) + " ").join("");
+    const runTop = walk("run"), waitTop = walk("tot");
+    // Stacked bands, bottom-up: running fill closed to the baseline, waiting
+    // fill held between the two outlines, then a 2px surface-coloured gap
+    // line where they meet.
+    const base = `L${pts[pts.length - 1].x},${LIVE_H - LIVE_PAD} L${pts[0].x},${LIVE_H - LIVE_PAD} Z`;
+    const runArea = runTop + base;
+    const waitArea = waitTop + pts.slice().reverse().map((p) => "L" + p.x + "," + y(p.run).toFixed(1) + " ").join("") + "Z";
+    const capY = y(last.max || 0).toFixed(1);
+    const hit = last.max > 0 && last.inf >= last.max ? " hit" : "";
+    svg.innerHTML =
+      `<path class="lrun-fill" d="${runArea}"/>` +
+      `<path class="lwait-fill" d="${waitArea}"/>` +
+      (last.max > 0 ? `<line class="lcap${hit}" x1="${LIVE_PAD}" y1="${capY}" x2="${LIVE_W - LIVE_PAD}" y2="${capY}"/>` : "") +
+      `<path class="lgap" d="${runTop}"/>` +
+      `<path class="lrun-line" d="${runTop}"/>` +
+      `<path class="lwait-line" d="${waitTop}"/>` +
+      `<line class="lcross hidden" id="live-cross" x1="0" y1="${LIVE_PAD}" x2="0" y2="${LIVE_H - LIVE_PAD}"/>`;
+    if (LIVE.hover != null) liveHover(LIVE.hover);
+  }
+
+  // Crosshair + tooltip: the chart redraws every second, so hover state is
+  // stored as a fraction and re-applied after each redraw rather than owned
+  // by a DOM node the redraw would wipe.
+  function liveHover(frac) {
+    const svg = $("livechart"), wrap = $("live-wrap"), tip = $("live-tip");
+    const cross = $("live-cross");
+    if (!cross || !LIVE.buf.length) { tip.classList.add("hidden"); return; }
+    const xView = Math.min(LIVE_W - LIVE_PAD, Math.max(LIVE_PAD, frac * LIVE_W));
+    // liveX pins the newest sample to the right edge, so the slot count left of
+    // the cursor must be mirrored to become a sample index.
+    const dx = (LIVE_W - LIVE_PAD * 2) / (LIVE.cap - 1);
+    const fromNew = Math.round((LIVE_W - LIVE_PAD - xView) / dx);
+    const i = Math.max(0, Math.min(LIVE.buf.length - 1, LIVE.buf.length - 1 - fromNew));
+    const s = LIVE.buf[i];
+    cross.setAttribute("x1", liveX(i).toFixed(1));
+    cross.setAttribute("x2", liveX(i).toFixed(1));
+    cross.classList.remove("hidden");
+    // Wall-clock age, not slot count: a throttled poll must not claim to be
+    // fresher than it is.
+    tip.textContent = t("dash_live_tip", {
+      ago: t("dash_live_ago", { s: Math.max(0, Math.round(Date.now() / 1000 - s.t)) }),
+      r: nfmt(Math.max(0, s.inf - s.q)), q: nfmt(s.q), t: nfmt(s.inf),
+    });
+    tip.classList.remove("hidden");
+    // Measure the tip after populating it — its width rides on the numbers —
+    // and flip it left of the crosshair when the right side won't fit.
+    const r = wrap.getBoundingClientRect();
+    const anchor = (liveX(i) / LIVE_W) * r.width;
+    const tw = tip.offsetWidth || 220;
+    let left = anchor + 10;
+    if (left + tw > r.width) left = Math.max(4, anchor - tw - 10);
+    tip.style.left = left.toFixed(0) + "px";
+  }
+
+  $("live-wrap").addEventListener("mousemove", (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    LIVE.hover = (e.clientX - r.left) / r.width;
+    liveHover(LIVE.hover);
+  });
+  $("live-wrap").addEventListener("mouseleave", () => {
+    LIVE.hover = null;
+    $("live-tip").classList.add("hidden");
+    const cross = $("live-cross");
+    if (cross) cross.classList.add("hidden");
+  });
+
+  // A poll of its own, separate from the 3 s refresh: this chart's whole point
+  // is that "right now" updates every second, and only this card pays for it.
+  async function liveTick() {
+    try {
+      const s = await getJSON("/api/stats");
+      if (!s) return; // redirected to login
+      const now = Math.floor(Date.now() / 1000);
+      // The window is drawn one-sample-per-second. A stalled poll — a hidden
+      // tab's throttled timer, a dropped connection — breaks that spacing, so
+      // drop the old samples rather than present hours as minutes.
+      const prev = LIVE.buf[LIVE.buf.length - 1];
+      if (prev && now - prev.t > 3) LIVE.buf.length = 0;
+      LIVE.buf.push({ t: now, inf: s.inflight || 0, q: s.queued || 0, max: s.max_inflight || 0 });
+      if (LIVE.buf.length > LIVE.cap) LIVE.buf.shift();
+      drawLive();
+    } catch (_) { /* transient — the window resumes on the next good tick */ }
   }
 
   function sortRows(rows, key, tid) {
@@ -1231,7 +1409,7 @@
   }
 
   function renderAll() {
-    renderStrip(); renderOverview(); renderModels(); renderClients(); renderCapacity(); renderReliability(); renderSavings(); renderSettings();
+    renderStrip(); renderOverview(); renderModels(); renderClients(); renderCapacity(); renderReliability(); renderSavings(); renderSettings(); drawLive();
   }
 
   // Tabs
@@ -1274,5 +1452,8 @@
   setLive();
   refresh();
   setInterval(refresh, 3000);
+  drawLive();
+  liveTick();
+  setInterval(liveTick, 1000);
 })();
 </script>

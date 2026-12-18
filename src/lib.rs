@@ -121,7 +121,16 @@ async fn api_history(
 }
 
 async fn api_stats(State(state): State<Arc<AppState>>) -> Json<metrics::Stats> {
-    Json(state.metrics.stats())
+    let mut s = state.metrics.stats();
+    // The live concurrency picture: slots held against the configured cap, and
+    // how many admitted requests are waiting for a slot. Metrics owns `queued`;
+    // the inflight counter and the cap live here, so they are joined at the API
+    // boundary rather than threading state into the metrics module.
+    s.inflight = state
+        .inflight
+        .load(std::sync::atomic::Ordering::Relaxed) as u64;
+    s.max_inflight = state.store.lock().unwrap().settings.max_inflight as u64;
+    Json(s)
 }
 
 /// Models currently held back by provider-side pressure. Separate from rate
