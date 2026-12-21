@@ -126,9 +126,7 @@ async fn api_stats(State(state): State<Arc<AppState>>) -> Json<metrics::Stats> {
     // how many admitted requests are waiting for a slot. Metrics owns `queued`;
     // the inflight counter and the cap live here, so they are joined at the API
     // boundary rather than threading state into the metrics module.
-    s.inflight = state
-        .inflight
-        .load(std::sync::atomic::Ordering::Relaxed) as u64;
+    s.inflight = state.inflight.load(std::sync::atomic::Ordering::Relaxed) as u64;
     s.max_inflight = state.store.lock().unwrap().settings.max_inflight as u64;
     Json(s)
 }
@@ -295,15 +293,36 @@ pub async fn run() {
         std::process::exit(1);
     }
 
-    let stored = match config::load(&data_dir) {
-        Ok(Some(sc)) => sc,
-        Ok(None) => config::StoredConfig::default(),
+    let (mut stored, store_was_present) = match config::load(&data_dir) {
+        Ok(Some(sc)) => (sc, true),
+        Ok(None) => (config::StoredConfig::default(), false),
         Err(e) => {
             eprintln!("llm-rate-limit-proxy cannot start: {e}");
             std::process::exit(1);
         }
     };
     let setup_required = stored.superuser().is_none();
+
+    // Sessions are signed with a key that persists in the store, so a restart
+    // does not sign anybody out. A store that predates the field gets a key
+    // generated and written back right now — the one restart that asks for a
+    // fresh login — while a fresh install carries the key in memory until the
+    // wizard's first save puts it on disk.
+    let key_before = stored.session_secret.clone();
+    let session_key = auth::ensure_session_key(&mut stored.session_secret);
+    if store_was_present && stored.session_secret != key_before {
+        // Failure to persist is survivable and must not refuse to start: the
+        // proxy serves fine, and the cost is only that this boot's sessions
+        // die at the next restart — the pre-persistence behavior. Exiting
+        // over a transient full disk would turn a serving proxy into a
+        // launchd restart loop.
+        if let Err(e) = config::save(&data_dir, &stored) {
+            eprintln!(
+                "llm-rate-limit-proxy: could not persist the session key \
+                 (sessions will not survive the next restart): {e}"
+            );
+        }
+    }
     let models_ttl = stored.settings.models_ttl_secs;
 
     let history = Arc::new(history::History::load(
@@ -334,7 +353,7 @@ pub async fn run() {
         store: Mutex::new(stored),
         data_dir,
         setup_required: AtomicBool::new(setup_required),
-        admin: auth::Admin::new(trust_proxy),
+        admin: auth::Admin::with_key(session_key, trust_proxy),
         started: unix_now(),
         dispatch: dispatch::Dispatcher::new(pool.clone()),
         inflight: Arc::new(AtomicUsize::new(0)),
@@ -451,4 +470,148 @@ pub async fn run() {
     .with_graceful_shutdown(shutdown_signal())
     .await
     .expect("server");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// A minimal in-process [`AppState`]: the real session machinery, an empty
+    /// pool, a throwaway store. For tests of router/middleware wiring that the
+    /// module-level unit tests cannot see.
+    fn test_state(dir: &std::path::Path) -> Arc<AppState> {
+        let mut sc = config::StoredConfig::default();
+        sc.users.push(config::User {
+            username: "admin".into(),
+            pw_hash: auth::hash_password("pw"),
+            role: config::Role::Superuser,
+        });
+        let session_key = auth::ensure_session_key(&mut sc.session_secret);
+        let pool: pool::PoolHandle = Arc::new(RwLock::new(Arc::new(
+            pool::Pool::for_provider_window(vec![], Duration::from_secs(60)),
+        )));
+        Arc::new(AppState {
+            store: Mutex::new(sc),
+            data_dir: dir.to_path_buf(),
+            setup_required: AtomicBool::new(false),
+            admin: auth::Admin::with_key(session_key, false),
+            started: 0,
+            dispatch: dispatch::Dispatcher::new(pool.clone()),
+            inflight: Arc::new(AtomicUsize::new(0)),
+            governor: Arc::new(governor::Governor::default()),
+            catalog: Arc::new(models::Catalog::new(Duration::from_secs(60))),
+            context_limits: models::Limits::default(),
+            ledger: Arc::new(ledger::Ledger::load(None)),
+            no_inject: Mutex::new(std::collections::HashSet::new()),
+            pool,
+            http: reqwest::Client::new(),
+            provider_window: Duration::from_secs(60),
+            metrics: metrics::Metrics::default(),
+            history: Arc::new(history::History::load(None, 30)),
+        })
+    }
+
+    fn guarded_router(state: Arc<AppState>) -> Router {
+        Router::new()
+            .route("/guarded", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                auth::require_session,
+            ))
+            .with_state(state)
+    }
+
+    fn cookie_header_of(state: &Arc<AppState>, ttl: u64) -> String {
+        let witness = {
+            let store = state.store.lock().unwrap();
+            auth::Admin::pw_witness(&store.users[0].pw_hash)
+        };
+        format!(
+            "{}={}",
+            "llm_rate_limit_proxy_session",
+            state.admin.mint("admin", &witness, ttl)
+        )
+    }
+
+    /// The renewal wiring: a session past its half-life must come out of the
+    /// guarded request carrying a fresh full-lifetime cookie. The arithmetic
+    /// unit tests on `should_renew` cannot catch an `append` that became an
+    /// `insert` or a dropped mint here, and e2e cannot wait out half of 30
+    /// days — so this is the test that keeps the "never re-login" promise.
+    #[tokio::test]
+    async fn a_past_half_life_session_is_renewed_in_the_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let app = guarded_router(state.clone());
+
+        // Ten seconds past the half-life: still valid, but due for renewal.
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/guarded")
+                    .header(
+                        header::COOKIE,
+                        cookie_header_of(&state, auth::SESSION_TTL / 2 - 10),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let renewed = res
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .into_iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|c| c.starts_with("llm_rate_limit_proxy_session="))
+            .expect("a past-half-life session must be renewed with a Set-Cookie")
+            .to_string();
+        assert!(
+            renewed.contains("Max-Age=2592000"),
+            "the renewed cookie carries the full lifetime: {renewed}"
+        );
+
+        // The renewed cookie must itself verify, for a full lifetime.
+        let pair = renewed.split(';').next().unwrap();
+        let token = pair.split_once('=').unwrap().1;
+        let (user, _, expiry) = state.admin.verify(token).unwrap();
+        assert_eq!(user, "admin");
+        let left = expiry.saturating_sub(auth::Admin::now());
+        assert!(
+            left >= auth::SESSION_TTL - 2,
+            "renewal must restore the full lifetime, got {left}s"
+        );
+    }
+
+    /// A fresh session is left alone — renewal must not set a cookie on every
+    /// response, only when the half-life demands it.
+    #[tokio::test]
+    async fn a_fresh_session_is_not_renewed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let app = guarded_router(state.clone());
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/guarded")
+                    .header(header::COOKIE, cookie_header_of(&state, auth::SESSION_TTL))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get_all(header::SET_COOKIE).iter().count(),
+            0,
+            "a fresh session must not trigger renewal"
+        );
+    }
 }

@@ -25,7 +25,13 @@ use crate::AppState;
 const PBKDF2_ROUNDS: u32 = 600_000;
 
 /// Session lifetime and the cookie it rides in.
-pub const SESSION_TTL: u64 = 12 * 3600;
+///
+/// Thirty days with sliding renewal: any authenticated visit that finds less
+/// than half the lifetime left re-mints a full one, so a browser in regular
+/// use never sees the login page again, and one left idle for a month does.
+/// Combined with the signing key being persisted in the config store, the
+/// login is effectively once per browser.
+pub const SESSION_TTL: u64 = 30 * 24 * 3600;
 const SESSION_COOKIE: &str = "llm_rate_limit_proxy_session";
 
 /// Failed-login throttle: after this many failures inside the window, further
@@ -96,14 +102,40 @@ pub fn verify_password(pw: &str, stored: &str) -> bool {
 
 // --- Sessions ----------------------------------------------------------------
 
+/// Ensure `secret` holds a usable signing key, generating and writing one back
+/// into it when it is absent or malformed. Returns the 32 key bytes.
+///
+/// The key lives in the config store rather than in process memory alone so a
+/// restart does not end every session: the whole point of a long-lived cookie
+/// is that the browser stays signed in across `restart.sh`. The file is the
+/// same 0600 store that already holds password hashes, so the key does not
+/// lower the bar — whoever can read it can already rewrite the accounts.
+pub fn ensure_session_key(secret: &mut Option<String>) -> [u8; 32] {
+    if let Some(s) = secret.as_deref() {
+        if let Some(k) = parse_session_secret(s) {
+            return k;
+        }
+    }
+    let mut key = [0u8; 32];
+    getrandom::getrandom(&mut key).expect("system RNG");
+    *secret = Some(b64(&key));
+    key
+}
+
+/// Decode a stored secret into exactly 32 key bytes, or nothing.
+fn parse_session_secret(s: &str) -> Option<[u8; 32]> {
+    let raw = b64d(s.trim())?;
+    raw.try_into().ok()
+}
+
 struct LoginThrottle {
     fails: u32,
     window_start: Instant,
 }
 
-/// Session machinery: an HMAC signing key (random per boot, so sessions reset on
-/// restart), the `trust_proxy` flag that marks cookies `Secure`, and the shared
-/// failed-login throttle.
+/// Session machinery: an HMAC signing key (persisted in the config store, so
+/// sessions survive restarts), the `trust_proxy` flag that marks cookies
+/// `Secure`, and the shared failed-login throttle.
 pub struct Admin {
     key: [u8; 32],
     trust_proxy: bool,
@@ -112,8 +144,13 @@ pub struct Admin {
 
 impl Admin {
     pub fn new(trust_proxy: bool) -> Self {
-        let mut key = [0u8; 32];
-        getrandom::getrandom(&mut key).expect("system RNG");
+        // `ensure_session_key` on an empty slot generates a fresh key — the
+        // one implementation of "make a signing key", shared with boot.
+        Self::with_key(ensure_session_key(&mut None), trust_proxy)
+    }
+
+    /// Build the admin state around a persisted signing key.
+    pub fn with_key(key: [u8; 32], trust_proxy: bool) -> Self {
         Self {
             key,
             trust_proxy,
@@ -129,7 +166,8 @@ impl Admin {
         self.trust_proxy
     }
 
-    fn now() -> u64 {
+    /// Unix seconds; `pub(crate)` so router-wiring tests can measure lifetimes.
+    pub(crate) fn now() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -156,10 +194,11 @@ impl Admin {
         sha256_hex(pw_hash.as_bytes())[..12].to_string()
     }
 
-    /// Return `(username, password witness)` iff the signature is valid and the
-    /// token has not expired. The caller checks the witness against the account's
-    /// current hash, which is what makes a password reset end live sessions.
-    pub fn verify(&self, token: &str) -> Option<(String, String)> {
+    /// Return `(username, password witness, expiry)` iff the signature is valid
+    /// and the token has not expired. The caller checks the witness against the
+    /// account's current hash, which is what makes a password reset end live
+    /// sessions; the expiry drives sliding renewal.
+    pub fn verify(&self, token: &str) -> Option<(String, String, u64)> {
         let (payload_b64, sig_b64) = token.split_once('.')?;
         let payload = b64d(payload_b64)?;
         let sig = b64d(sig_b64)?;
@@ -172,10 +211,19 @@ impl Admin {
         // containing the separator cannot shift the parse.
         let (head, expiry) = payload.rsplit_once('|')?;
         let (username, witness) = head.rsplit_once('|')?;
-        if Self::now() >= expiry.parse::<u64>().ok()? {
+        let expiry = expiry.parse::<u64>().ok()?;
+        if Self::now() >= expiry {
             return None;
         }
-        Some((username.to_string(), witness.to_string()))
+        Some((username.to_string(), witness.to_string(), expiry))
+    }
+
+    /// Whether a just-verified session should be re-minted for another full
+    /// [`SESSION_TTL`]. True once less than half the lifetime remains, so a
+    /// browser in regular use is renewed roughly every 15 days without a
+    /// single extra login.
+    pub fn should_renew(now: u64, expiry: u64) -> bool {
+        expiry.saturating_sub(now) < SESSION_TTL / 2
     }
 
     /// True while the failure window is saturated — reject new attempts.
@@ -241,7 +289,7 @@ pub async fn require_session(
         .and_then(|v| v.to_str().ok());
     let who = session_from_cookies(cookie)
         .and_then(|t| state.admin.verify(&t))
-        .filter(|(username, witness)| {
+        .filter(|(username, witness, _)| {
             // The account must still exist and still have the password this
             // session was issued against. A reset or a deletion ends it here.
             let store = state.store.lock().unwrap();
@@ -252,13 +300,26 @@ pub async fn require_session(
                 .is_some_and(|u| Admin::pw_witness(&u.pw_hash) == *witness)
         });
     match who {
-        Some((username, _)) => {
+        Some((username, witness, expiry)) => {
             // Carry the identity forward. Discarding it here is what let every
             // logged-in account act with full authority: a handler that cannot
             // tell who is calling cannot refuse anybody.
             let mut req = req;
-            req.extensions_mut().insert(SessionUser(username));
-            next.run(req).await
+            req.extensions_mut().insert(SessionUser(username.clone()));
+            let mut resp = next.run(req).await;
+            // Sliding renewal: when this visit finds the session past its
+            // half-life, hand back another full lifetime so a browser in
+            // regular use never falls out to the login page.
+            if Admin::should_renew(Admin::now(), expiry) {
+                let token = state.admin.mint(&username, &witness, SESSION_TTL);
+                if let Ok(value) = header::HeaderValue::from_str(&session_cookie(
+                    &token,
+                    state.admin.secure_cookies(),
+                )) {
+                    resp.headers_mut().append(header::SET_COOKIE, value);
+                }
+            }
+            resp
         }
         None => Redirect::to("/login").into_response(),
     }
@@ -293,7 +354,7 @@ pub async fn require_session_or_basic(
     let by_session =
         session_from_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
             .and_then(|t| state.admin.verify(&t))
-            .is_some_and(|(username, witness)| {
+            .is_some_and(|(username, witness, _)| {
                 let store = state.store.lock().unwrap();
                 store
                     .users
@@ -582,9 +643,26 @@ mod tests {
     fn session_carries_the_witness_it_was_minted_with() {
         let a = Admin::new(false);
         let t = a.mint("alice", "witness-1", 3600);
-        let (user, witness) = a.verify(&t).unwrap();
+        let (user, witness, _) = a.verify(&t).unwrap();
         assert_eq!(user, "alice");
         assert_eq!(witness, "witness-1");
+    }
+
+    /// The production path: a key read back out of the config store must accept
+    /// tokens minted by the boot before it. This is the property that makes a
+    /// restart transparent to a signed-in browser.
+    #[test]
+    fn a_key_read_back_from_the_store_verifies_the_previous_boot_tokens() {
+        let mut secret: Option<String> = None;
+        let a = Admin::with_key(ensure_session_key(&mut secret), false);
+        let t = a.mint("alice", "w1", 3600);
+        // Second boot: the stored secret is parsed again, the throttle is fresh.
+        let mut same_secret = secret.clone();
+        let b = Admin::with_key(ensure_session_key(&mut same_secret), false);
+        assert_eq!(b.verify(&t).unwrap().0, "alice");
+        // And it really was the same key, not a regeneration that happens to
+        // be called the same.
+        assert_eq!(secret, same_secret);
     }
 
     #[test]
@@ -623,9 +701,17 @@ mod tests {
             user in "[^\\.]{1,40}", witness in "[a-f0-9]{0,16}"
         ) {
             let a = Admin::new(false);
+            let t0 = Admin::now();
             let t = a.mint(&user, &witness, 3600);
-            let got = a.verify(&t);
-            proptest::prop_assert_eq!(got, Some((user, witness)));
+            let t1 = Admin::now();
+            let (got_user, got_witness, expiry) = a.verify(&t).unwrap();
+            proptest::prop_assert_eq!(got_user, user);
+            proptest::prop_assert_eq!(got_witness, witness);
+            // The mint instant is bracketed by [t0, t1], whatever the wall
+            // clock did between these calls — an NTP step mid-test cannot
+            // make this flake the way comparing against a third `now()` can.
+            proptest::prop_assert!(expiry >= t0 + 3600, "expiry too close: {expiry}");
+            proptest::prop_assert!(expiry <= t1 + 3600, "expiry too far out: {expiry}");
         }
 
         /// A corrupt or hostile config store must fail closed, never panic and
@@ -661,6 +747,62 @@ mod tests {
         );
         assert!(session_from_cookies(Some("foo=1")).is_none());
         assert!(session_from_cookies(None).is_none());
+    }
+
+    // --- persisted signing key -------------------------------------------
+
+    #[test]
+    fn ensure_key_generates_and_keeps() {
+        let mut secret: Option<String> = None;
+        let first = ensure_session_key(&mut secret);
+        assert!(secret.is_some(), "a generated key is written back");
+        let second = ensure_session_key(&mut secret);
+        assert_eq!(first, second, "an existing key is kept, not regenerated");
+    }
+
+    #[test]
+    fn ensure_key_replaces_garbage() {
+        for bad in [
+            None,
+            Some(String::new()),
+            Some("not base64!!".into()),
+            // Valid base64url but the wrong length.
+            Some(b64(b"short")),
+            Some(b64(&[0u8; 31])),
+            Some(b64(&[0u8; 33])),
+        ] {
+            let mut secret = bad;
+            ensure_session_key(&mut secret);
+            assert!(
+                parse_session_secret(secret.as_deref().unwrap()).is_some(),
+                "garbage input {secret:?} must come out as a usable 32-byte key"
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_key_tolerates_whitespace() {
+        let mut secret = Some(format!("  {}  ", b64(&[7u8; 32])));
+        let key = ensure_session_key(&mut secret);
+        assert_eq!(key, [7u8; 32], "a hand-edited store may carry stray spaces");
+    }
+
+    // --- sliding renewal ---------------------------------------------------
+
+    #[test]
+    fn renewal_kicks_in_past_the_half_life() {
+        let now = 1_000_000;
+        assert!(!Admin::should_renew(now, now + SESSION_TTL), "fresh: no");
+        assert!(
+            !Admin::should_renew(now, now + SESSION_TTL / 2),
+            "exactly half left: no"
+        );
+        assert!(
+            Admin::should_renew(now, now + SESSION_TTL / 2 - 1),
+            "a second past half-life: yes"
+        );
+        assert!(Admin::should_renew(now, now), "at expiry: yes");
+        assert!(Admin::should_renew(now, now - 100), "past expiry: yes");
     }
 
     #[test]

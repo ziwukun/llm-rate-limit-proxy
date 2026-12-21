@@ -15,7 +15,9 @@ pub struct Server {
     pub base_url: String,
     pub client: reqwest::Client,
     // Held only to keep the temp DATA_DIR alive for the server's lifetime.
-    _data_dir: tempfile::TempDir,
+    // An Option because `stop_and_release` hands the directory to the caller
+    // without moving out of a type that implements Drop.
+    _data_dir: Option<tempfile::TempDir>,
 }
 
 impl Server {
@@ -25,6 +27,56 @@ impl Server {
 
     pub async fn start_with_env(extra: &[(&str, &str)]) -> Server {
         Self::spawn(tempfile::tempdir().unwrap(), extra).await
+    }
+
+    /// Boot against a caller-supplied DATA_DIR — the entry point for restart
+    /// scenarios, where the second boot must see the first boot's store.
+    pub async fn start_at_dir(dir: tempfile::TempDir) -> Server {
+        Self::spawn(dir, &[]).await
+    }
+
+    /// Stop the process and hand back its DATA_DIR so a fresh binary can boot
+    /// against the same store — the restart an operator actually performs.
+    pub async fn stop_and_release(mut self) -> tempfile::TempDir {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self._data_dir
+            .take()
+            .expect("a running server still holds its DATA_DIR")
+    }
+
+    /// The DATA_DIR this server runs against (for tests that inspect the store).
+    pub fn data_dir(&self) -> &std::path::Path {
+        self._data_dir
+            .as_ref()
+            .expect("a running server still holds its DATA_DIR")
+            .path()
+    }
+
+    /// Log in and return the full `Set-Cookie` header of the session cookie,
+    /// attributes included, for assertions on the cookie's lifetime.
+    pub async fn login_set_cookie(&self, username: &str, password: &str) -> String {
+        let r = self.login(username, password).await;
+        assert_eq!(r.status(), 303, "login must succeed to harvest a cookie");
+        r.headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .into_iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|c| c.starts_with("llm_rate_limit_proxy_session="))
+            .expect("a successful login sets the session cookie")
+            .to_string()
+    }
+
+    /// The `name=value` half of a `Set-Cookie` header, ready to send back in a
+    /// `Cookie:` header — for carrying a session across a restart, where the
+    /// new server gets a fresh cookie jar.
+    pub fn cookie_pair(set_cookie: &str) -> String {
+        set_cookie
+            .split(';')
+            .next()
+            .unwrap_or(set_cookie)
+            .trim()
+            .to_string()
     }
 
     /// Boot with a pre-written config store (superuser already set up), for
@@ -68,7 +120,7 @@ impl Server {
                         child,
                         base_url,
                         client,
-                        _data_dir: data_dir,
+                        _data_dir: Some(data_dir),
                     };
                 }
             }

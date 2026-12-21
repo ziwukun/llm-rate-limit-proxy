@@ -302,6 +302,11 @@ password, and previously minted client keys still working.
   but owner-scoped: you can retire your own, not someone else's.
 - Sessions are bound to the password they were issued against, so a reset ends
   every live session for that account immediately.
+- Sessions persist: a browser signs in once and stays signed in across
+  restarts — the signing key lives in the config store and the cookie rides a
+  30-day lifetime that silently renews on use. Logout clears the cookie on
+  that browser only; to end a session server-side (a copied cookie, a shared
+  machine), change the password, which ends every session at once.
 - Client key secrets are stored only as SHA-256 digests and shown exactly once.
 - CI runs fmt, clippy (`-D warnings`), tests, a release build, the load test,
   and a dependency audit on every push, plus the audit weekly.

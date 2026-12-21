@@ -95,6 +95,78 @@ async fn repeated_bad_logins_get_throttled() {
     assert_eq!(s.login("admin", "wrong").await.status(), 429);
 }
 
+// --- Persistent sessions ------------------------------------------------------
+//
+// The "authorize once" contract: the signing key persists in the config store
+// and the cookie rides a 30-day lifetime with sliding renewal, so a signed-in
+// browser stays signed in across restarts and idle stretches — and clearing
+// the stored key is the server-side way to sign every browser out at once.
+
+async fn get_with_cookie(base_url: &str, cookie: &str) -> reqwest::Response {
+    // A brand-new client holding only the cookie: the same browser, no jar.
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{base_url}/"))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .expect("GET failed")
+}
+
+#[tokio::test]
+async fn a_session_survives_a_restart() {
+    let s = Server::start_at_dir(tempfile::tempdir().unwrap()).await;
+    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
+        .await;
+    let set_cookie = s.login_set_cookie("admin", "password123").await;
+    assert!(
+        set_cookie.contains("Max-Age=2592000"),
+        "the cookie carries the 30-day lifetime: {set_cookie}"
+    );
+    let cookie = Server::cookie_pair(&set_cookie);
+
+    let dir = s.stop_and_release().await;
+    let s = Server::start_at_dir(dir).await;
+    let r = get_with_cookie(&s.base_url, &cookie).await;
+    assert_eq!(r.status(), 200, "the pre-restart session must still verify");
+}
+
+#[tokio::test]
+async fn clearing_the_session_secret_signs_every_browser_out() {
+    let s = Server::start_at_dir(tempfile::tempdir().unwrap()).await;
+    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
+        .await;
+    let cookie = Server::cookie_pair(&s.login_set_cookie("admin", "password123").await);
+    let dir = s.stop_and_release().await;
+
+    // Scrub the persisted key — the operator's "sign out everywhere" — and
+    // boot again. The old cookie must stop verifying, and the freshly
+    // generated key must land back on disk for the boots after this one.
+    let path = dir.path().join("config.json");
+    let mut sc: llm_rate_limit_proxy::config::StoredConfig =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        sc.session_secret.is_some(),
+        "the wizard's save kept the key"
+    );
+    sc.session_secret = None;
+    llm_rate_limit_proxy::config::save(dir.path(), &sc).unwrap();
+
+    let s = Server::start_at_dir(dir).await;
+    let r = get_with_cookie(&s.base_url, &cookie).await;
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/login");
+
+    let sc: llm_rate_limit_proxy::config::StoredConfig =
+        serde_json::from_slice(&std::fs::read(s.data_dir().join("config.json")).unwrap()).unwrap();
+    assert!(
+        sc.session_secret.is_some(),
+        "the regenerated key must persist past this boot"
+    );
+}
+
 // --- Proxy pass-through ------------------------------------------------------
 
 #[tokio::test]
@@ -174,6 +246,7 @@ async fn fails_over_from_bad_key_to_good_key() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -237,6 +310,7 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -298,6 +372,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -355,6 +430,7 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
             max_inflight: 1,
             ..Default::default()
         },
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -425,6 +501,7 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -487,6 +564,7 @@ async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
             }],
         }],
         settings: Default::default(),
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -1031,6 +1109,7 @@ async fn virtual_model_falls_back_across_providers() {
             ],
         }],
         settings: Default::default(),
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -1520,11 +1599,7 @@ async fn the_new_measurements_are_actually_recorded() {
 #[tokio::test]
 async fn live_concurrency_gauges_move_and_reset() {
     let mock = support::start_slow_mock(Duration::from_millis(1200)).await;
-    let s = Server::start_with_env(&[(
-        "LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS",
-        "3000",
-    )])
-    .await;
+    let s = Server::start_with_env(&[("LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS", "3000")]).await;
     let key = s
         .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1")
         .await;
@@ -1581,7 +1656,10 @@ async fn live_concurrency_gauges_move_and_reset() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let mid = mid.expect("a queued, in-flight request was never observable");
-    assert_eq!(mid["max_inflight"], 4, "the configured cap must reach stats");
+    assert_eq!(
+        mid["max_inflight"], 4,
+        "the configured cap must reach stats"
+    );
 
     let (ra, rb) = tokio::join!(fa, fb);
     assert_eq!(ra.unwrap().status(), 200);
@@ -1660,6 +1738,7 @@ async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
             allow_from: vec!["192.168.1.239".into()],
             ..Default::default()
         },
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -1779,6 +1858,7 @@ async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server,
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
+        session_secret: None,
     };
     (Server::start_seeded(&store, &[]).await, client_secret)
 }
@@ -2017,6 +2097,7 @@ async fn an_anthropic_request_is_refused_when_no_anthropic_provider_exists() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
+        session_secret: None,
     };
     let s = Server::start_seeded(&store, &[]).await;
 

@@ -27,6 +27,15 @@ pub struct StoredConfig {
     pub aliases: Vec<Alias>,
     #[serde(default)]
     pub settings: Settings,
+    /// The HMAC key that signs session cookies: base64url of 32 random bytes.
+    ///
+    /// Persisted here — the same 0600 file that already holds password hashes —
+    /// so sessions survive a restart and a browser that has signed in once stays
+    /// signed in. Clearing this field is the server-side "sign every browser
+    /// out at once": the next boot generates a fresh key and every old cookie
+    /// stops verifying.
+    #[serde(default)]
+    pub session_secret: Option<String>,
 }
 
 /// A virtual model: a name a client can request that resolves to an ordered list
@@ -325,6 +334,7 @@ mod tests {
             clients: vec![],
             aliases: vec![],
             settings: Settings::default(),
+            session_secret: None,
         }
     }
 
@@ -334,6 +344,34 @@ mod tests {
         let sc = sample();
         save(dir.path(), &sc).unwrap();
         assert_eq!(load(dir.path()).unwrap().unwrap(), sc);
+    }
+
+    #[test]
+    fn session_secret_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sc = sample();
+        sc.session_secret = Some("abc-def_.~xyz".into());
+        save(dir.path(), &sc).unwrap();
+        assert_eq!(
+            load(dir.path()).unwrap().unwrap().session_secret,
+            Some("abc-def_.~xyz".into())
+        );
+    }
+
+    /// A store written before the field existed must load unchanged — that is
+    /// every install upgrading to the first build that persists its session
+    /// key, and it must not read as corrupt.
+    #[test]
+    fn a_store_without_a_session_secret_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            store_path(dir.path()),
+            br#"{"version":1,"users":[{"username":"a","pw_hash":"h","role":"superuser"}]}"#,
+        )
+        .unwrap();
+        let sc = load(dir.path()).unwrap().unwrap();
+        assert_eq!(sc.session_secret, None);
+        assert_eq!(sc.superuser().unwrap().username, "a");
     }
 
     #[test]

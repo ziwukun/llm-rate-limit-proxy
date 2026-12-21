@@ -2,6 +2,20 @@
 
 Notable changes, newest first. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- **Sessions persist.** The console's "sign in once per browser" promise is now
+  real: the session-signing key is stored in the config store instead of being
+  regenerated at each boot, so restarting the proxy no longer signs anybody
+  out, and the session cookie's lifetime grows from 12 hours to 30 days with
+  sliding renewal — any visit past the half-life silently re-mints the cookie
+  for another 30 days, so a browser in regular use never sees the login page.
+  A browser left idle for a month, a password change, or clearing the stored
+  key ends sessions as before. The first boot after upgrading generates the
+  key and asks every browser to sign in one last time.
+
 ## 0.2.0
 
 First public release.
