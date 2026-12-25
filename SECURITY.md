@@ -14,15 +14,17 @@ it. I'll acknowledge within a few days and keep you updated as it's worked.
 This process holds every upstream provider key you give it, so the things worth
 reporting are roughly:
 
-- Anything that reveals a provider key, a client key secret, or an operator
-  password hash through an API, the console, logs, or metrics
+- Anything that reveals a provider key, a client key secret, or a credhub
+  token through an API, the console, logs, or metrics
 - Authentication or authorisation bypass — reaching the data plane without a
-  valid client key, reaching operator-only settings without a superuser session,
-  or acting on another owner's client keys
-- Session handling flaws: forgery, fixation, or a session outliving the password
-  reset that should have ended it
+  valid client key, or reaching console APIs without an accepted operator
+  token (a credhub credential or the explicit env token)
+- Credential-lifecycle flaws — a locked or revoked credhub credential that
+  keeps verifying, an accepted set that goes stale past a rotation, or the
+  one-shot enroll token being replayed
 - A panic or unbounded resource use reachable from untrusted input (request
-  paths, bodies, upstream response headers, cookies, the config store)
+  paths, bodies, upstream response headers, cred CLI output, the config
+  store)
 - Anything that makes the proxy exceed a configured upstream rate limit, since
   correctness of pacing is the guarantee this project exists to provide
 

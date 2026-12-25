@@ -192,8 +192,9 @@ fi
 if [ "$MANAGED" = "1" ]; then
   cat <<DONE
 
-  Done. Open http://localhost:$PORT and finish the setup wizard —
-  the first visitor becomes the admin, so do that now.
+  Done. Open http://localhost:$PORT and sign in with a credhub token
+  (or set LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN in the unit to use a manual
+  operator token), then add a provider in Settings.
 
     status    systemctl status llm-rate-limit-proxy
     logs      journalctl -u llm-rate-limit-proxy -f
@@ -210,8 +211,9 @@ else
 
     sudo -u $SERVICE_USER DATA_DIR=$DATA_DIR HOST=$HOST PORT=$PORT $BIN_DIR/llm-rate-limit-proxy
 
-  Then open http://localhost:$PORT and finish the setup wizard —
-  the first visitor becomes the admin.
+  Then open http://localhost:$PORT and sign in with a credhub token
+  (LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN works without credhub), then add a
+  provider in Settings.
 
     upgrade   re-run this installer
     remove    sudo rm $BIN_DIR/llm-rate-limit-proxy

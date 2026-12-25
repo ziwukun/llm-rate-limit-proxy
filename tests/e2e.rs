@@ -21,149 +21,137 @@ async fn security_headers_present_on_all_responses() {
     assert!(h.contains_key("content-security-policy"));
 }
 
-// --- Setup wizard + fail-closed gate ----------------------------------------
+// --- Operator auth: credhub token, no accounts ------------------------------
 
+/// A fresh boot with no credentials anywhere answers a plain 401 on every
+/// console API — a status the dashboard JS can act on, never a redirect that
+/// a fetch caller would have to unwrap. The shell itself stays public (it is
+/// static HTML; every number it shows arrives over these guarded APIs).
 #[tokio::test]
-async fn fresh_boot_is_setup_gated() {
-    let s = Server::start().await;
-    assert_eq!(s.get("/v1/models").await.status(), 503);
-    let r = s.get("/").await;
-    assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/setup");
-}
-
-#[tokio::test]
-async fn wizard_claims_proxy_and_opens_v1() {
-    let s = Server::start().await;
-    let r = s
-        .complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
-        .await;
-    assert!(r.status().is_success(), "setup returned {}", r.status());
-    // No longer setup-gated: keyed mode now answers 401 (missing key), not 503.
+async fn a_boot_without_credentials_closes_the_console_with_401s() {
+    let s = Server::start_with_env(&[("LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN", "")]).await;
+    assert_eq!(s.get_op("/api/settings").await.status(), 401);
+    assert_eq!(s.get_op("/metrics").await.status(), 401);
+    assert_eq!(s.get("/").await.status(), 200, "the shell is public");
+    // The data plane is untouched by console auth: it answers on client keys.
     assert_eq!(s.get("/v1/models").await.status(), 401);
 }
 
+/// The env token is the manual channel: it opens the console with credhub
+/// entirely absent, and a wrong token changes nothing.
 #[tokio::test]
-async fn second_setup_attempt_is_rejected() {
+async fn the_env_operator_token_opens_and_a_wrong_one_does_not() {
     let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
-        .await;
-    let r = s
-        .complete_wizard("evil", "hax", "p", "http://mock.test", "k")
-        .await;
-    assert_eq!(r.status(), 409);
-}
-
-// --- Login / logout / throttle ----------------------------------------------
-
-#[tokio::test]
-async fn protected_route_redirects_to_login_after_setup() {
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
-        .await;
-    let r = s.get_anon("/").await;
-    assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/login");
-}
-
-#[tokio::test]
-async fn login_grants_access_and_logout_revokes() {
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
-        .await;
-
-    let r = s.login("admin", "password123").await;
-    assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/");
-
-    assert_eq!(s.get("/").await.status(), 200);
-
-    s.logout().await;
-    let r = s.get("/").await;
-    assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/login");
-}
-
-#[tokio::test]
-async fn repeated_bad_logins_get_throttled() {
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
-        .await;
-    for _ in 0..5 {
-        assert_eq!(s.login("admin", "wrong").await.status(), 401);
-    }
-    assert_eq!(s.login("admin", "wrong").await.status(), 429);
-}
-
-// --- Persistent sessions ------------------------------------------------------
-//
-// The "authorize once" contract: the signing key persists in the config store
-// and the cookie rides a 30-day lifetime with sliding renewal, so a signed-in
-// browser stays signed in across restarts and idle stretches — and clearing
-// the stored key is the server-side way to sign every browser out at once.
-
-async fn get_with_cookie(base_url: &str, cookie: &str) -> reqwest::Response {
-    // A brand-new client holding only the cookie: the same browser, no jar.
-    reqwest::Client::builder()
+    assert_eq!(s.get_op("/api/settings").await.status(), 200);
+    let anon = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap()
-        .get(format!("{base_url}/"))
-        .header("cookie", cookie)
+        .unwrap();
+    let wrong = anon
+        .get(format!("{}/api/settings", s.base_url))
+        .bearer_auth("not-the-token")
         .send()
         .await
-        .expect("GET failed")
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+    let none = anon
+        .get(format!("{}/api/settings", s.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(none.status(), 401);
 }
 
+/// The login page is public, names the credential regime, and never embeds a
+/// token; /auth/status is the diagnostic the page probes.
 #[tokio::test]
-async fn a_session_survives_a_restart() {
-    let s = Server::start_at_dir(tempfile::tempdir().unwrap()).await;
-    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
-        .await;
-    let set_cookie = s.login_set_cookie("admin", "password123").await;
+async fn the_login_page_and_status_endpoint_guide_the_operator() {
+    let s = Server::start().await;
+    let page = s.get("/login").await;
+    assert_eq!(page.status(), 200);
+    let html = page.text().await.unwrap();
     assert!(
-        set_cookie.contains("Max-Age=2592000"),
-        "the cookie carries the 30-day lifetime: {set_cookie}"
+        html.contains("/auth/status"),
+        "page must probe status: {html:.200}"
     );
-    let cookie = Server::cookie_pair(&set_cookie);
+    assert!(
+        html.contains("/auth/verify"),
+        "page must verify tokens: {html:.200}"
+    );
+    assert!(!html.contains(support::OP_TOKEN), "no token in the page");
 
-    let dir = s.stop_and_release().await;
-    let s = Server::start_at_dir(dir).await;
-    let r = get_with_cookie(&s.base_url, &cookie).await;
-    assert_eq!(r.status(), 200, "the pre-restart session must still verify");
+    let st: serde_json::Value = s.get("/auth/status").await.json().await.unwrap();
+    assert_eq!(
+        st["status"], "disabled",
+        "credhub is disabled in tests: {st}"
+    );
+    assert_eq!(st["tokenSource"], "explicit");
+    assert!(
+        !st.to_string().contains(support::OP_TOKEN),
+        "status never carries a token"
+    );
+
+    // Verify accepts the real token and refuses a wrong one.
+    let ok = s
+        .post_json_op(
+            "/auth/verify",
+            serde_json::json!({"token": support::OP_TOKEN}),
+        )
+        .await;
+    assert_eq!(ok.status(), 200);
+    let bad = s
+        .post_json_op("/auth/verify", serde_json::json!({"token": "wrong"}))
+        .await;
+    assert_eq!(bad.status(), 401);
 }
 
+/// The env token survives a restart — the credential is the operator's to
+/// carry, and nothing server-side expires it.
 #[tokio::test]
-async fn clearing_the_session_secret_signs_every_browser_out() {
-    let s = Server::start_at_dir(tempfile::tempdir().unwrap()).await;
-    s.complete_wizard("admin", "password123", "nim", "http://mock.test", "nvapi-x")
-        .await;
-    let cookie = Server::cookie_pair(&s.login_set_cookie("admin", "password123").await);
-    let dir = s.stop_and_release().await;
-
-    // Scrub the persisted key — the operator's "sign out everywhere" — and
-    // boot again. The old cookie must stop verifying, and the freshly
-    // generated key must land back on disk for the boots after this one.
-    let path = dir.path().join("config.json");
-    let mut sc: llm_rate_limit_proxy::config::StoredConfig =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(
-        sc.session_secret.is_some(),
-        "the wizard's save kept the key"
-    );
-    sc.session_secret = None;
-    llm_rate_limit_proxy::config::save(dir.path(), &sc).unwrap();
-
+async fn the_env_token_survives_a_restart() {
+    let (store, _key) = support::store_with_provider("mock", "http://mock.test", "nvapi-x");
+    let dir = tempfile::tempdir().unwrap();
+    llm_rate_limit_proxy::config::save(dir.path(), &store).unwrap();
     let s = Server::start_at_dir(dir).await;
-    let r = get_with_cookie(&s.base_url, &cookie).await;
-    assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/login");
+    assert_eq!(s.get_op("/api/settings").await.status(), 200);
+    let dir = s.stop_and_release().await;
+    let s = Server::start_at_dir(dir).await;
+    assert_eq!(
+        s.get_op("/api/settings").await.status(),
+        200,
+        "the token must still verify after a restart"
+    );
+}
 
-    let sc: llm_rate_limit_proxy::config::StoredConfig =
-        serde_json::from_slice(&std::fs::read(s.data_dir().join("config.json")).unwrap()).unwrap();
+/// An old password-era store (users + session_secret present) must not refuse
+/// to boot, and the stale fields drop out on the next save.
+#[tokio::test]
+async fn a_password_era_store_boots_and_sheds_its_users() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.json"),
+        br#"{"version":0,"users":[{"username":"a","pw_hash":"h","role":"superuser"}],"session_secret":"czI=","providers":[]}"#,
+    )
+    .unwrap();
+    let s = Server::start_at_dir(dir).await;
+    assert_eq!(s.get_op("/api/settings").await.status(), 200);
+    // One settings mutation triggers the full-store rewrite.
+    let r = settings_post(
+        &s,
+        "/api/settings/limits",
+        serde_json::json!({"max_inflight": 64}),
+    )
+    .await;
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+    let raw = std::fs::read_to_string(s.data_dir().join("config.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert!(
-        sc.session_secret.is_some(),
-        "the regenerated key must persist past this boot"
+        v.get("users").is_none(),
+        "users must be shed on save: {raw}"
+    );
+    assert!(
+        v.get("session_secret").is_none(),
+        "session_secret must be shed on save: {raw}"
     );
 }
 
@@ -172,10 +160,7 @@ async fn clearing_the_session_secret_signs_every_browser_out() {
 #[tokio::test]
 async fn proxies_keyed_request_through_to_provider() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "provider-key").await;
 
     let r = s
         .client
@@ -195,9 +180,7 @@ async fn proxies_keyed_request_through_to_provider() {
 #[tokio::test]
 async fn proxy_rejects_missing_key() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let s = support::boot_with_provider("mock", &mock, "provider-key").await;
     let r = s
         .client
         .post(format!("{}/v1/chat/completions", s.base_url))
@@ -210,20 +193,13 @@ async fn proxy_rejects_missing_key() {
 
 #[tokio::test]
 async fn fails_over_from_bad_key_to_good_key() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
-    use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
-    };
+    use llm_rate_limit_proxy::auth::new_client_key;
+    use llm_rate_limit_proxy::config::{Provider, ProviderKey, StoredConfig, STORE_VERSION};
 
     let mock = support::start_failover_mock("bad-key").await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
@@ -246,9 +222,8 @@ async fn fails_over_from_bad_key_to_good_key() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     // First lane (bad-key) 429s; the proxy must fail over to good-key and return 200.
     let r = s
@@ -280,20 +255,13 @@ async fn served_by(s: &Server, secret: &str, body: String) -> String {
 
 #[tokio::test]
 async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
-    use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
-    };
+    use llm_rate_limit_proxy::auth::new_client_key;
+    use llm_rate_limit_proxy::config::{Provider, ProviderKey, StoredConfig, STORE_VERSION};
 
     let mock = support::start_key_reporting_mock().await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
@@ -310,9 +278,8 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     // The opening messages are byte-identical every turn; only the tail grows.
     let opening =
@@ -340,21 +307,14 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
 
 #[tokio::test]
 async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
-    use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
-    };
+    use llm_rate_limit_proxy::auth::new_client_key;
+    use llm_rate_limit_proxy::config::{Provider, ProviderKey, StoredConfig, STORE_VERSION};
     use std::sync::atomic::Ordering;
 
     let (mock, sick_hits) = support::start_benching_mock("sick-key").await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
@@ -372,9 +332,8 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     // No `messages`, so there is no session affinity: both requests fall to the
     // least-loaded lane and tie-break onto the sick key unless it gets benched.
@@ -399,20 +358,15 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
 
 #[tokio::test]
 async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
+    use llm_rate_limit_proxy::auth::new_client_key;
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, Settings, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Settings, StoredConfig, STORE_VERSION,
     };
 
     let mock = support::start_slow_mock(Duration::from_secs(2)).await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
@@ -430,9 +384,8 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
             max_inflight: 1,
             ..Default::default()
         },
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     // The first request holds the only slot for ~2s against the slow upstream.
     let (c, url, secret) = (s.client.clone(), s.base_url.clone(), client_secret.clone());
@@ -469,10 +422,8 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
 
 #[tokio::test]
 async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
-    use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
-    };
+    use llm_rate_limit_proxy::auth::new_client_key;
+    use llm_rate_limit_proxy::config::{Provider, ProviderKey, StoredConfig, STORE_VERSION};
 
     // Every key is rebuffed, so failing over cannot help — the signature of a
     // model-scoped limit rather than a per-key one.
@@ -480,11 +431,6 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
@@ -501,9 +447,8 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     s.client
         .post(format!("{}/v1/chat/completions", s.base_url))
@@ -514,8 +459,7 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
         .await
         .unwrap();
 
-    s.login("admin", "password123").await;
-    let body: serde_json::Value = s.get("/api/pressure").await.json().await.unwrap();
+    let body: serde_json::Value = s.get_op("/api/pressure").await.json().await.unwrap();
     let pressured = body["pressured"].as_array().unwrap();
 
     assert_eq!(
@@ -529,9 +473,9 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
 
 #[tokio::test]
 async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
+    use llm_rate_limit_proxy::auth::new_client_key;
     use llm_rate_limit_proxy::config::{
-        Alias, AliasTarget, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Alias, AliasTarget, Provider, ProviderKey, StoredConfig, STORE_VERSION,
     };
     use std::sync::atomic::Ordering;
 
@@ -539,11 +483,6 @@ async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
@@ -564,9 +503,8 @@ async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
             }],
         }],
         settings: Default::default(),
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     let mut bodies = Vec::new();
     for _ in 0..3 {
@@ -617,10 +555,7 @@ async fn stream_once(s: &Server, key: &str, body: &'static str) -> String {
 #[tokio::test]
 async fn streaming_requests_ask_upstream_for_exact_token_counts() {
     let mock = support::start_echo_mock().await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "provider-key").await;
 
     let echoed = stream_once(&s, &key, r#"{"model":"m","stream":true,"messages":[]}"#).await;
     assert!(
@@ -633,10 +568,7 @@ async fn streaming_requests_ask_upstream_for_exact_token_counts() {
 #[tokio::test]
 async fn a_clients_own_stream_options_reaches_upstream_unchanged() {
     let mock = support::start_echo_mock().await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "provider-key").await;
 
     let echoed = stream_once(
         &s,
@@ -653,10 +585,7 @@ async fn a_clients_own_stream_options_reaches_upstream_unchanged() {
 #[tokio::test]
 async fn a_model_rejecting_stream_options_still_gets_its_stream() {
     let mock = support::start_rejects_stream_options_mock().await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "provider-key").await;
 
     let out = stream_once(&s, &key, r#"{"model":"picky","stream":true,"messages":[]}"#).await;
     assert!(
@@ -669,26 +598,18 @@ async fn a_model_rejecting_stream_options_still_gets_its_stream() {
 // --- Runtime settings ---------------------------------------------------------
 
 async fn settings_post(s: &Server, path: &str, body: serde_json::Value) -> reqwest::Response {
-    s.client
-        .post(format!("{}{path}", s.base_url))
-        .json(&body)
-        .send()
-        .await
-        .unwrap()
+    s.post_json_op(path, body).await
 }
 
 async fn capacity_rpm(s: &Server) -> u64 {
-    let cfg: serde_json::Value = s.get("/dash/config.json").await.json().await.unwrap();
+    let cfg: serde_json::Value = s.get_op("/dash/config.json").await.json().await.unwrap();
     cfg["capacity_rpm"].as_u64().unwrap()
 }
 
 #[tokio::test]
 async fn a_client_key_minted_through_settings_authenticates_immediately() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", &mock, "provider-key").await;
 
     let r = settings_post(
         &s,
@@ -718,10 +639,7 @@ async fn a_client_key_minted_through_settings_authenticates_immediately() {
 #[tokio::test]
 async fn adding_a_provider_key_raises_capacity_without_a_restart() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", &mock, "provider-key").await;
 
     let before = capacity_rpm(&s).await;
     let r = settings_post(
@@ -742,10 +660,7 @@ async fn adding_a_provider_key_raises_capacity_without_a_restart() {
 #[tokio::test]
 async fn disabling_the_last_key_is_refused() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", &mock, "provider-key").await;
 
     let r = settings_post(
         &s,
@@ -767,12 +682,9 @@ async fn disabling_the_last_key_is_refused() {
 #[tokio::test]
 async fn the_settings_view_never_returns_a_secret() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", &mock, "provider-key").await;
 
-    let body = s.get("/api/settings").await.text().await.unwrap();
+    let body = s.get_op("/api/settings").await.text().await.unwrap();
     assert!(
         !body.contains("provider-key"),
         "a settings page that renders live credentials is one screenshot from \
@@ -790,10 +702,7 @@ async fn the_settings_view_never_returns_a_secret() {
 #[tokio::test]
 async fn the_console_reads_and_surfaces_model_pressure() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", &mock, "provider-key").await;
 
     let html = s.get("/").await.text().await.unwrap();
     assert!(
@@ -813,11 +722,7 @@ async fn the_console_reads_and_surfaces_model_pressure() {
 async fn a_second_provider_and_a_fallback_alias_can_be_added_live() {
     let primary = support::start_mock_upstream().await;
     let secondary = support::start_echo_mock().await;
-    let s = Server::start().await;
-    let client_key = s
-        .complete_wizard_get_key("admin", "password123", "main", &primary, "k1")
-        .await;
-    s.login("admin", "password123").await;
+    let (s, client_key) = support::boot_with_key("main", &primary, "k1").await;
 
     // Deliberately pasted with the /v1 suffix every OpenAI-compatible client asks
     // for; it has to be normalized away or requests 404 later with no clue why.
@@ -846,7 +751,7 @@ async fn a_second_provider_and_a_fallback_alias_can_be_added_live() {
     .await;
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
 
-    let view: serde_json::Value = s.get("/api/settings").await.json().await.unwrap();
+    let view: serde_json::Value = s.get_op("/api/settings").await.json().await.unwrap();
     let backup = view["providers"]
         .as_array()
         .unwrap()
@@ -883,10 +788,7 @@ async fn a_second_provider_and_a_fallback_alias_can_be_added_live() {
 #[tokio::test]
 async fn an_alias_pointing_at_an_unknown_provider_is_refused() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", &mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("main", &mock, "k1").await;
 
     let r = settings_post(
         &s,
@@ -908,10 +810,7 @@ async fn an_alias_pointing_at_an_unknown_provider_is_refused() {
 async fn removing_a_provider_prunes_aliases_that_pointed_at_it() {
     let primary = support::start_mock_upstream().await;
     let secondary = support::start_echo_mock().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", &primary, "k1")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("main", &primary, "k1").await;
 
     settings_post(
         &s,
@@ -935,7 +834,7 @@ async fn removing_a_provider_prunes_aliases_that_pointed_at_it() {
     )
     .await;
 
-    let view: serde_json::Value = s.get("/api/settings").await.json().await.unwrap();
+    let view: serde_json::Value = s.get_op("/api/settings").await.json().await.unwrap();
     assert!(
         view["aliases"].as_array().unwrap().is_empty(),
         "an alias with no reachable target is a routing failure waiting to happen: {view}"
@@ -943,74 +842,37 @@ async fn removing_a_provider_prunes_aliases_that_pointed_at_it() {
 }
 
 #[tokio::test]
-async fn an_added_user_can_log_in_and_the_superuser_cannot_be_deleted() {
+async fn the_users_route_is_gone_entirely() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", &mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
-
+    let s = support::boot_with_provider("main", &mock, "k1").await;
     let r = settings_post(
         &s,
         "/api/settings/users",
-        serde_json::json!({"action": "add", "username": "friend", "password": "correcthorsebattery"}),
-    )
-    .await;
-    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
-
-    let r = settings_post(
-        &s,
-        "/api/settings/users",
-        serde_json::json!({"action": "remove", "username": "admin"}),
+        serde_json::json!({"action": "add", "username": "ghost", "password": "x"}),
     )
     .await;
     assert_eq!(
         r.status(),
-        400,
-        "deleting the superuser locks everyone out of a running proxy"
+        404,
+        "accounts went away with passwords; a stale client must get a clear answer"
     );
-
-    s.logout().await;
-    assert_eq!(
-        s.login("friend", "correcthorsebattery").await.status(),
-        303,
-        "a user added through settings must be able to sign in"
-    );
-}
-
-#[tokio::test]
-async fn a_short_password_is_refused() {
-    let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", &mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
-
-    let r = settings_post(
-        &s,
-        "/api/settings/users",
-        serde_json::json!({"action": "add", "username": "weak", "password": "short"}),
-    )
-    .await;
-    assert_eq!(r.status(), 400);
 }
 
 #[tokio::test]
 async fn settings_are_closed_to_anonymous_callers() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
-        .await;
-    assert_eq!(s.get_anon("/api/settings").await.status(), 303);
+    let s = support::boot_with_provider("mock", &mock, "provider-key").await;
+    assert_eq!(
+        s.get_anon("/api/settings").await.status(),
+        401,
+        "a plain status, not a redirect — the caller is JS, not a browser address bar"
+    );
 }
 
 #[tokio::test]
 async fn deadline_exceeded_returns_504() {
     let mock = support::start_slow_mock(Duration::from_secs(3)).await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "provider-key").await;
 
     let r = s
         .client
@@ -1027,10 +889,7 @@ async fn deadline_exceeded_returns_504() {
 #[tokio::test]
 async fn streaming_request_gets_heartbeat_and_body() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "provider-key").await;
 
     let r = s
         .client
@@ -1054,9 +913,9 @@ async fn streaming_request_gets_heartbeat_and_body() {
 
 #[tokio::test]
 async fn virtual_model_falls_back_across_providers() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
+    use llm_rate_limit_proxy::auth::new_client_key;
     use llm_rate_limit_proxy::config::{
-        Alias, AliasTarget, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Alias, AliasTarget, Provider, ProviderKey, StoredConfig, STORE_VERSION,
     };
 
     let mock_a = support::start_failover_mock("pa-key").await; // 429s provider A's key
@@ -1065,11 +924,6 @@ async fn virtual_model_falls_back_across_providers() {
 
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("pw"),
-            role: Role::Superuser,
-        }],
         providers: vec![
             Provider {
                 name: "pa".into(),
@@ -1109,9 +963,8 @@ async fn virtual_model_falls_back_across_providers() {
             ],
         }],
         settings: Default::default(),
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     // `smart` resolves to [pa/model-x, pb/model-y]; pa 429s, so we fall over to pb,
     // which echoes back the rewritten model.
@@ -1140,10 +993,7 @@ async fn virtual_model_falls_back_across_providers() {
 #[tokio::test]
 async fn metrics_records_proxied_requests() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "provider-key").await;
 
     let r = s
         .client
@@ -1156,8 +1006,7 @@ async fn metrics_records_proxied_requests() {
     assert_eq!(r.status(), 200);
 
     // /metrics is on the operator surface — needs a session.
-    s.login("admin", "password123").await;
-    let m = s.get("/metrics").await;
+    let m = s.get_op("/metrics").await;
     assert_eq!(m.status(), 200);
     let body = m.text().await.unwrap();
     assert!(
@@ -1176,17 +1025,8 @@ async fn metrics_records_proxied_requests() {
 
 #[tokio::test]
 async fn history_api_returns_json_array() {
-    let s = Server::start().await;
-    s.complete_wizard(
-        "admin",
-        "password123",
-        "mock",
-        "http://mock.test",
-        "provider-key",
-    )
-    .await;
-    s.login("admin", "password123").await;
-    let r = s.get("/api/history").await;
+    let s = support::boot_with_provider("mock", "http://mock.test", "provider-key").await;
+    let r = s.get_op("/api/history").await;
     assert_eq!(r.status(), 200);
     let body = r.text().await.unwrap();
     assert!(
@@ -1197,16 +1037,7 @@ async fn history_api_returns_json_array() {
 
 #[tokio::test]
 async fn dashboard_and_stats_served_after_login() {
-    let s = Server::start().await;
-    s.complete_wizard(
-        "admin",
-        "password123",
-        "mock",
-        "http://mock.test",
-        "provider-key",
-    )
-    .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", "http://mock.test", "provider-key").await;
 
     let d = s.get("/").await;
     assert_eq!(d.status(), 200);
@@ -1222,71 +1053,26 @@ async fn dashboard_and_stats_served_after_login() {
         "console does not read the stats API"
     );
 
-    let st = s.get("/api/stats").await;
+    let st = s.get_op("/api/stats").await;
     assert_eq!(st.status(), 200);
     assert!(st.text().await.unwrap().contains("\"total\""));
 
-    let c = s.get("/dash/config.json").await;
+    let c = s.get_op("/dash/config.json").await;
     assert_eq!(c.status(), 200);
     assert!(c.text().await.unwrap().contains("capacity_rpm"));
 }
 
-// --- Authorization: session is not the same as permission ---------------------
+// --- Authorization: a token is the whole permission ---------------------------
+//
+// Roles went away with passwords: a credential that passed `require_operator`
+// can mint client keys and change server configuration alike. Per-person
+// control lives in credhub now — lock or rotate the label, and the next
+// request with that token is refused here without a restart.
 
-/// Seed a proxy with an admin and a plain user, returning the server.
-async fn server_with_plain_user(mock: &str) -> Server {
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
-    settings_post(
-        &s,
-        "/api/settings/users",
-        serde_json::json!({"action": "add", "username": "plain", "password": "correcthorsebattery"}),
-    )
-    .await;
-    s.logout().await;
-    s
-}
-
-/// A logged-in account is not an administrator. Without this the weakest
-/// password on the box is a route to every provider key the pool holds.
 #[tokio::test]
-async fn a_plain_user_cannot_change_server_configuration() {
+async fn any_valid_token_mints_client_keys_and_reads_settings() {
     let mock = support::start_mock_upstream().await;
-    let s = server_with_plain_user(&mock).await;
-    assert_eq!(s.login("plain", "correcthorsebattery").await.status(), 303);
-
-    for (path, body) in [
-        (
-            "/api/settings/provider-keys",
-            serde_json::json!({"action": "add", "provider": "main", "key": "stolen", "rpm": 40}),
-        ),
-        (
-            "/api/settings/providers",
-            serde_json::json!({"action": "remove", "name": "main"}),
-        ),
-        (
-            "/api/settings/limits",
-            serde_json::json!({"max_inflight": 1}),
-        ),
-        (
-            "/api/settings/users",
-            serde_json::json!({"action": "add", "username": "mine", "password": "correcthorsebattery"}),
-        ),
-    ] {
-        let r = settings_post(&s, path, body).await;
-        assert_eq!(r.status(), 403, "{path} was not admin-guarded");
-    }
-}
-
-/// The shared-pool case still has to work: someone who contributes a key gets
-/// their own client credential without being handed the whole server.
-#[tokio::test]
-async fn a_plain_user_may_still_mint_their_own_client_key() {
-    let mock = support::start_mock_upstream().await;
-    let s = server_with_plain_user(&mock).await;
-    s.login("plain", "correcthorsebattery").await;
+    let s = support::boot_with_provider("main", &mock, "k1").await;
 
     let r = settings_post(
         &s,
@@ -1308,91 +1094,18 @@ async fn a_plain_user_may_still_mint_their_own_client_key() {
         .send()
         .await
         .unwrap();
-    assert_eq!(used.status(), 200, "their own key must work");
-}
+    assert_eq!(used.status(), 200, "the minted key must work immediately");
 
-/// One user must not be able to revoke another's credential.
-#[tokio::test]
-async fn a_plain_user_cannot_revoke_someone_elses_client_key() {
-    let mock = support::start_mock_upstream().await;
-    let s = server_with_plain_user(&mock).await;
-
-    s.login("admin", "password123").await;
-    let minted = settings_post(
-        &s,
-        "/api/settings/clients",
-        serde_json::json!({"action": "mint", "label": "admins-own"}),
-    )
-    .await
-    .json::<serde_json::Value>()
-    .await
-    .unwrap();
-    let victim_last4 =
-        minted["key"].as_str().unwrap()[minted["key"].as_str().unwrap().len() - 4..].to_string();
-    s.logout().await;
-
-    s.login("plain", "correcthorsebattery").await;
-    let r = settings_post(
-        &s,
-        "/api/settings/clients",
-        serde_json::json!({"action": "revoke", "last4": victim_last4}),
-    )
-    .await;
-    assert_eq!(
-        r.status(),
-        403,
-        "revoking another user's key must be refused"
-    );
-}
-
-/// Resetting a password is the standard response to a compromised account. If
-/// existing sessions survive it, the reset achieves nothing against whoever is
-/// already holding a cookie.
-#[tokio::test]
-async fn changing_a_password_invalidates_that_users_existing_sessions() {
-    let mock = support::start_mock_upstream().await;
-    let s = server_with_plain_user(&mock).await;
-
-    // A second client, so the victim's cookie jar is independent of the admin's.
-    let victim = reqwest::Client::builder()
-        .cookie_store(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let login = victim
-        .post(format!("{}/login", s.base_url))
-        .form(&[("username", "plain"), ("password", "correcthorsebattery")])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(login.status(), 303);
-    let before = victim
-        .get(format!("{}/api/settings", s.base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(before.status(), 200, "session works before the reset");
-
-    // An admin resets that account's password.
-    s.login("admin", "password123").await;
-    let r = settings_post(
-        &s,
-        "/api/settings/users",
-        serde_json::json!({"action": "set_password", "username": "plain",
-                           "password": "a-completely-new-one"}),
-    )
-    .await;
-    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
-
-    let after = victim
-        .get(format!("{}/api/settings", s.base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        after.status(),
-        303,
-        "a reset password must not leave the old session usable"
+    let view: serde_json::Value = s.get_op("/api/settings").await.json().await.unwrap();
+    let owners: Vec<&str> = view["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["owner"].as_str().unwrap())
+        .collect();
+    assert!(
+        owners.contains(&"env"),
+        "the minted key carries the credential's provenance: {owners:?}"
     );
 }
 
@@ -1401,10 +1114,7 @@ async fn changing_a_password_invalidates_that_users_existing_sessions() {
 #[tokio::test]
 async fn the_console_exposes_a_control_for_every_settings_route() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", &mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("main", &mock, "k1").await;
 
     let html = s.get("/").await.text().await.unwrap();
     for route in [
@@ -1412,7 +1122,6 @@ async fn the_console_exposes_a_control_for_every_settings_route() {
         "/api/settings/provider-keys",
         "/api/settings/clients",
         "/api/settings/aliases",
-        "/api/settings/users",
         "/api/settings/limits",
     ] {
         assert!(html.contains(route), "no control posts to {route}");
@@ -1426,10 +1135,7 @@ async fn the_console_exposes_a_control_for_every_settings_route() {
 #[tokio::test]
 async fn a_doubled_prefix_still_reaches_the_local_catalog() {
     let (mock, upstream_hits) = support::start_catalog_mock("real-model").await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "k1").await;
 
     // Warm the catalog through the correct path (one upstream fetch).
     let ok = s
@@ -1466,15 +1172,14 @@ async fn a_doubled_prefix_still_reaches_the_local_catalog() {
 
 // --- Scrapeable metrics -------------------------------------------------------
 
-/// A metrics endpoint only a browser can read is not a metrics endpoint. It has
-/// to answer a scraper carrying credentials, with a status rather than a login
-/// page — Prometheus cannot follow a redirect into HTML and report anything.
+/// A metrics endpoint only a browser can read is not a metrics endpoint. It
+/// has to answer a scraper carrying a Bearer token, with a status rather than
+/// a redirect — Prometheus cannot follow a redirect into HTML and report
+/// anything, and its scrape config speaks `bearer_token` natively.
 #[tokio::test]
-async fn prometheus_can_scrape_metrics_with_credentials() {
+async fn prometheus_can_scrape_metrics_with_a_bearer_token() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", &mock, "k1")
-        .await;
+    let s = support::boot_with_provider("main", &mock, "k1").await;
 
     let anon = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -1494,7 +1199,7 @@ async fn prometheus_can_scrape_metrics_with_credentials() {
 
     let good = anon
         .get(format!("{}/metrics", s.base_url))
-        .basic_auth("admin", Some("password123"))
+        .bearer_auth(support::OP_TOKEN)
         .send()
         .await
         .unwrap();
@@ -1507,30 +1212,20 @@ async fn prometheus_can_scrape_metrics_with_credentials() {
 
     let wrong = anon
         .get(format!("{}/metrics", s.base_url))
-        .basic_auth("admin", Some("nope"))
+        .bearer_auth("not-the-token")
         .send()
         .await
         .unwrap();
     assert_eq!(wrong.status(), 401);
-
-    let no_such_user = anon
-        .get(format!("{}/metrics", s.base_url))
-        .basic_auth("ghost", Some("password123"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(no_such_user.status(), 401);
 }
 
-/// A logged-in operator should still be able to eyeball it in a browser.
+/// A logged-in operator reads the same endpoint with the same token the
+/// dashboard carries.
 #[tokio::test]
-async fn a_session_still_reaches_metrics() {
+async fn the_operator_token_reaches_metrics_from_the_console() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "main", &mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
-    assert_eq!(s.get("/metrics").await.status(), 200);
+    let s = support::boot_with_provider("main", &mock, "k1").await;
+    assert_eq!(s.get_op("/metrics").await.status(), 200);
 }
 
 /// Metrics that exist but are never recorded are the same as no metrics. This
@@ -1540,10 +1235,7 @@ async fn a_session_still_reaches_metrics() {
 #[tokio::test]
 async fn the_new_measurements_are_actually_recorded() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1")
-        .await;
+    let (s, key) = support::boot_with_key("mock", &mock, "k1").await;
 
     s.client
         .post(format!("{}/v1/chat/completions", s.base_url))
@@ -1558,8 +1250,7 @@ async fn the_new_measurements_are_actually_recorded() {
         .await
         .unwrap();
 
-    s.login("admin", "password123").await;
-    let stats: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+    let stats: serde_json::Value = s.get_op("/api/stats").await.json().await.unwrap();
 
     let shape = &stats["shape"][0];
     assert_eq!(shape["avg_messages"], 2, "conversation depth: {stats}");
@@ -1575,7 +1266,7 @@ async fn the_new_measurements_are_actually_recorded() {
     // A request that has finished must not still be counted as in flight.
     assert_eq!(stats["active"], 0, "the in-flight gauge leaked: {stats}");
 
-    let prom = s.get("/metrics").await.text().await.unwrap();
+    let prom = s.get_op("/metrics").await.text().await.unwrap();
     for family in [
         "llm_rate_limit_proxy_ttft_ms",
         "llm_rate_limit_proxy_tokens_per_second",
@@ -1599,13 +1290,15 @@ async fn the_new_measurements_are_actually_recorded() {
 #[tokio::test]
 async fn live_concurrency_gauges_move_and_reset() {
     let mock = support::start_slow_mock(Duration::from_millis(1200)).await;
-    let s = Server::start_with_env(&[("LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS", "3000")]).await;
-    let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1")
-        .await;
+    let (s, key) = support::boot_with_key_env(
+        "mock",
+        &mock,
+        "k1",
+        &[("LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS", "3000")],
+    )
+    .await;
 
     // One lane admitting one request per window: the second caller must queue.
-    s.login("admin", "password123").await;
     settings_post(
         &s,
         "/api/settings/provider-keys",
@@ -1648,7 +1341,7 @@ async fn live_concurrency_gauges_move_and_reset() {
 
     let mut mid = None;
     for _ in 0..30 {
-        let st: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+        let st: serde_json::Value = s.get_op("/api/stats").await.json().await.unwrap();
         if st["queued"].as_u64().unwrap_or(0) >= 1 && st["inflight"].as_u64().unwrap_or(0) >= 2 {
             mid = Some(st);
             break;
@@ -1665,7 +1358,7 @@ async fn live_concurrency_gauges_move_and_reset() {
     assert_eq!(ra.unwrap().status(), 200);
     assert_eq!(rb.unwrap().status(), 200);
 
-    let fin: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+    let fin: serde_json::Value = s.get_op("/api/stats").await.json().await.unwrap();
     assert_eq!(fin["queued"], 0, "the waiting gauge leaked: {fin}");
     assert_eq!(fin["inflight"], 0, "the concurrency gauge leaked: {fin}");
 }
@@ -1675,9 +1368,7 @@ async fn live_concurrency_gauges_move_and_reset() {
 #[tokio::test]
 async fn refusals_are_counted() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "k1")
-        .await;
+    let s = support::boot_with_provider("mock", &mock, "k1").await;
 
     for _ in 0..3 {
         s.client
@@ -1689,8 +1380,7 @@ async fn refusals_are_counted() {
             .unwrap();
     }
 
-    s.login("admin", "password123").await;
-    let stats: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+    let stats: serde_json::Value = s.get_op("/api/stats").await.json().await.unwrap();
     let unauthorized = stats["events"]
         .as_array()
         .unwrap()
@@ -1705,20 +1395,15 @@ async fn refusals_are_counted() {
 /// expensive happens — but must never lock out the machine it runs on.
 #[tokio::test]
 async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
+    use llm_rate_limit_proxy::auth::new_client_key;
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, Settings, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Settings, StoredConfig, STORE_VERSION,
     };
 
     let mock = support::start_mock_upstream().await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
@@ -1738,9 +1423,8 @@ async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
             allow_from: vec!["192.168.1.239".into()],
             ..Default::default()
         },
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     // The tests reach it over loopback, which is exempt by design.
     assert_eq!(s.get("/health").await.status(), 200);
@@ -1764,10 +1448,7 @@ async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
 #[tokio::test]
 async fn health_stays_reachable_regardless_of_the_allowlist() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", &mock, "k1").await;
     let r = settings_post(
         &s,
         "/api/settings/limits",
@@ -1784,10 +1465,7 @@ async fn health_stays_reachable_regardless_of_the_allowlist() {
 #[tokio::test]
 async fn an_unparseable_allow_rule_is_refused() {
     let mock = support::start_mock_upstream().await;
-    let s = Server::start().await;
-    s.complete_wizard("admin", "password123", "mock", &mock, "k1")
-        .await;
-    s.login("admin", "password123").await;
+    let s = support::boot_with_provider("mock", &mock, "k1").await;
 
     let bad = settings_post(
         &s,
@@ -1805,7 +1483,7 @@ async fn an_unparseable_allow_rule_is_refused() {
     .await;
     assert_eq!(good.status(), 200);
 
-    let view: serde_json::Value = s.get("/api/settings").await.json().await.unwrap();
+    let view: serde_json::Value = s.get_op("/api/settings").await.json().await.unwrap();
     assert_eq!(
         view["settings"]["allow_from"],
         serde_json::json!(["192.168.1.239", "100.64.0.0/10"]),
@@ -1818,9 +1496,9 @@ async fn an_unparseable_allow_rule_is_refused() {
 /// Seed a store with one Anthropic provider and one OpenAI provider, and return
 /// the client secret alongside the server.
 async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server, String) {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
+    use llm_rate_limit_proxy::auth::new_client_key;
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Protocol, Provider, ProviderKey, StoredConfig, STORE_VERSION,
     };
 
     let (client_secret, client_rec) = new_client_key("test", "admin");
@@ -1832,11 +1510,6 @@ async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server,
     };
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         // OpenAI deliberately first. Lanes are chosen least-loaded with ties
         // broken to the lower index, so on an idle pool lane 0 wins — which
         // means an Anthropic request landing correctly proves the protocol
@@ -1858,9 +1531,11 @@ async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server,
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
-        session_secret: None,
     };
-    (Server::start_seeded(&store, &[]).await, client_secret)
+    (
+        Server::start_seeded(&store, &support::default_env()).await,
+        client_secret,
+    )
 }
 
 /// Claude Code authenticates with `x-api-key`, not `Authorization: Bearer`.
@@ -2052,8 +1727,7 @@ async fn anthropic_token_counts_are_recorded() {
         .await
         .unwrap();
 
-    s.login("admin", "password123").await;
-    let stats: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+    let stats: serde_json::Value = s.get_op("/api/stats").await.json().await.unwrap();
     let row = stats["models"]
         .as_array()
         .unwrap()
@@ -2069,20 +1743,15 @@ async fn anthropic_token_counts_are_recorded() {
 /// surface as a confusing 400 from someone else's API.
 #[tokio::test]
 async fn an_anthropic_request_is_refused_when_no_anthropic_provider_exists() {
-    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
+    use llm_rate_limit_proxy::auth::new_client_key;
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Protocol, Provider, ProviderKey, StoredConfig, STORE_VERSION,
     };
 
     let openai = support::start_echo_mock().await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
-        users: vec![User {
-            username: "admin".into(),
-            pw_hash: hash_password("password123"),
-            role: Role::Superuser,
-        }],
         providers: vec![Provider {
             name: "openai".into(),
             base_url: openai.clone(),
@@ -2097,9 +1766,8 @@ async fn an_anthropic_request_is_refused_when_no_anthropic_provider_exists() {
         clients: vec![client_rec],
         aliases: vec![],
         settings: Default::default(),
-        session_secret: None,
     };
-    let s = Server::start_seeded(&store, &[]).await;
+    let s = Server::start_seeded(&store, &support::default_env()).await;
 
     let r = s
         .client
@@ -2158,8 +1826,7 @@ async fn a_streamed_anthropic_response_accounts_for_both_frames() {
         "stream did not complete: {body}"
     );
 
-    s.login("admin", "password123").await;
-    let stats: serde_json::Value = s.get("/api/stats").await.json().await.unwrap();
+    let stats: serde_json::Value = s.get_op("/api/stats").await.json().await.unwrap();
     let row = stats["models"]
         .as_array()
         .unwrap()

@@ -154,7 +154,8 @@ jobs:
               docker run -d --name llm-rate-limit-proxy -p 127.0.0.1:8000:8000 \\
                 -v llm-rate-limit-proxy-data:/data ghcr.io/${GITHUB_REPOSITORY,,}:${version}
 
-          Then open http://localhost:8000 and complete the setup wizard.
+          Then open http://localhost:8000 and sign in with a credhub token
+          (LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN works without credhub).
 
           Or a binary — verify it first:
 

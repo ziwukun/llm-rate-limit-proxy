@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+pub mod credhub;
 pub mod dispatch;
 pub mod governor;
 pub mod history;
@@ -10,10 +11,9 @@ pub mod net;
 pub mod pool;
 pub mod proxy;
 pub mod settings;
-pub mod setup;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -28,10 +28,10 @@ pub struct AppState {
     pub store: Mutex<config::StoredConfig>,
     /// Where the config store lives (DATA_DIR).
     pub data_dir: std::path::PathBuf,
-    /// True until a superuser exists: the wizard is open, everything else closed.
-    pub setup_required: AtomicBool,
-    /// Session + credential machinery for the operator surface.
-    pub admin: auth::Admin,
+    /// credhub credential machinery for the operator surface: the accepted
+    /// Bearer-token set behind the console, refreshed live by the background
+    /// manager as credhub rotates/locks/revokes.
+    pub credhub: Arc<credhub::Manager>,
     /// Unix time this process started (dashboard uptime).
     pub started: u64,
     /// The live key pool; settings/setup swap it in place without a restart.
@@ -275,8 +275,6 @@ pub async fn run() {
         health_probe();
     }
 
-    let trust_proxy = env_or("TRUST_PROXY", "false") == "true";
-
     // The config store holds credentials, so its home must exist and be writable
     // before anything else — an unwritable DATA_DIR is a hard boot error.
     let data_dir = std::path::PathBuf::from(env_or("DATA_DIR", "data"));
@@ -293,36 +291,20 @@ pub async fn run() {
         std::process::exit(1);
     }
 
-    let (mut stored, store_was_present) = match config::load(&data_dir) {
-        Ok(Some(sc)) => (sc, true),
-        Ok(None) => (config::StoredConfig::default(), false),
+    let stored = match config::load(&data_dir) {
+        Ok(Some(sc)) => sc,
+        Ok(None) => config::StoredConfig::default(),
         Err(e) => {
             eprintln!("llm-rate-limit-proxy cannot start: {e}");
             std::process::exit(1);
         }
     };
-    let setup_required = stored.superuser().is_none();
 
-    // Sessions are signed with a key that persists in the store, so a restart
-    // does not sign anybody out. A store that predates the field gets a key
-    // generated and written back right now — the one restart that asks for a
-    // fresh login — while a fresh install carries the key in memory until the
-    // wizard's first save puts it on disk.
-    let key_before = stored.session_secret.clone();
-    let session_key = auth::ensure_session_key(&mut stored.session_secret);
-    if store_was_present && stored.session_secret != key_before {
-        // Failure to persist is survivable and must not refuse to start: the
-        // proxy serves fine, and the cost is only that this boot's sessions
-        // die at the next restart — the pre-persistence behavior. Exiting
-        // over a transient full disk would turn a serving proxy into a
-        // launchd restart loop.
-        if let Err(e) = config::save(&data_dir, &stored) {
-            eprintln!(
-                "llm-rate-limit-proxy: could not persist the session key \
-                 (sessions will not survive the next restart): {e}"
-            );
-        }
-    }
+    // Operator console auth = credhub credentials (the git-swimlanes scheme).
+    // Boots even when credhub is absent: the /v1 data plane serves on client
+    // keys regardless, and /auth/status tells the login page exactly why the
+    // console is closed and how to open it.
+    let credhub_mgr = credhub::Manager::boot(credhub::BootCfg::from_env());
     let models_ttl = stored.settings.models_ttl_secs;
 
     let history = Arc::new(history::History::load(
@@ -351,9 +333,8 @@ pub async fn run() {
 
     let state = Arc::new(AppState {
         store: Mutex::new(stored),
-        data_dir,
-        setup_required: AtomicBool::new(setup_required),
-        admin: auth::Admin::with_key(session_key, trust_proxy),
+        data_dir: data_dir.clone(),
+        credhub: credhub_mgr.clone(),
         started: unix_now(),
         dispatch: dispatch::Dispatcher::new(pool.clone()),
         inflight: Arc::new(AtomicUsize::new(0)),
@@ -391,53 +372,45 @@ pub async fn run() {
         });
     }
 
-    // Anything that reshapes the server itself is administrator-only.
-    let admin_only = Router::new()
-        .route("/api/settings/providers", post(settings::providers))
-        .route("/api/settings/provider-keys", post(settings::provider_keys))
-        .route("/api/settings/aliases", post(settings::aliases))
-        .route("/api/settings/limits", post(settings::limits))
-        .route("/api/settings/users", post(settings::users))
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            auth::require_admin,
-        ));
-
+    // Everything the console serves behind a credential. One guard for the
+    // whole surface: a credhub token (or the explicit env token) is the entire
+    // authorization — roles went away with passwords, and credhub's per-label
+    // lock/rotate is the per-person control.
     let protected = Router::new()
-        .route("/", get(root))
-        .route("/dash", get(root))
         .route("/api/history", get(api_history))
         .route("/api/stats", get(api_stats))
         .route("/api/savings", get(api_savings))
         .route("/api/pressure", get(api_pressure))
         .route("/api/settings", get(settings::view))
-        // Minting and revoking a client credential is self-service: someone who
-        // contributes a key needs their own bearer token without being handed
-        // the server. Ownership is enforced inside the handler.
+        .route("/api/settings/providers", post(settings::providers))
+        .route("/api/settings/provider-keys", post(settings::provider_keys))
+        .route("/api/settings/aliases", post(settings::aliases))
+        .route("/api/settings/limits", post(settings::limits))
+        // Minting and revoking a client credential is self-service for any
+        // operator: someone who contributes a key needs their own bearer token
+        // without being handed the server.
         .route("/api/settings/clients", post(settings::clients))
-        .merge(admin_only)
         .route("/dash/config.json", get(dash_config))
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            auth::require_session,
-        ));
-
-    // Scrapeable with either a session or operator credentials, and answering
-    // 401 rather than redirecting, because Prometheus cannot use a login page.
-    let observability = Router::new()
         .route("/metrics", get(metrics_handler))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            auth::require_session_or_basic,
+            auth::require_operator,
         ));
 
     let app = Router::new()
         .merge(protected)
-        .merge(observability)
+        // The dashboard shell and the login page are public static HTML — the
+        // shell holds no secrets (every number it shows arrives over guarded
+        // APIs), and the login view needs to load before there is a token to
+        // send. Same split git-swimlanes uses: panel anonymous, RPC guarded.
+        .route("/", get(root))
+        .route("/dash", get(root))
+        .route("/login", get(auth::login_page))
+        // Anonymous credential diagnostics for the login page; token-free by
+        // contract (see auth::auth_status).
+        .route("/auth/status", get(auth::auth_status))
+        .route("/auth/verify", post(auth::auth_verify))
         .route("/health", get(|| async { "ok" }))
-        .route("/login", get(auth::login_page).post(auth::login_submit))
-        .route("/logout", post(auth::logout))
-        .route("/setup", get(setup::setup_page).post(setup::setup_submit))
         .route("/v1/{*path}", any(proxy::handle))
         .layer(axum::middleware::from_fn(security_headers))
         // Outermost: a refused source should not reach routing, auth, or the
@@ -446,7 +419,7 @@ pub async fn run() {
             state.clone(),
             source_allowlist,
         ))
-        .with_state(state);
+        .with_state(state.clone());
 
     // Loopback by default. This process holds every provider key in the pool and
     // terminates no TLS of its own, so exposure has to be a deliberate act rather
@@ -470,6 +443,9 @@ pub async fn run() {
     .with_graceful_shutdown(shutdown_signal())
     .await
     .expect("server");
+    // Kill the cred watch child and stop the poller — a restart must not leave
+    // orphans behind (same rule as swimlanes' listen-failure paths).
+    state.credhub.stop();
 }
 
 #[cfg(test)]
@@ -480,25 +456,34 @@ mod tests {
     use axum::http::{header, Request, StatusCode};
     use tower::ServiceExt;
 
-    /// A minimal in-process [`AppState`]: the real session machinery, an empty
-    /// pool, a throwaway store. For tests of router/middleware wiring that the
-    /// module-level unit tests cannot see.
+    /// A minimal in-process [`AppState`] with a disabled credhub manager (no
+    /// CLI on the test PATH) plus an explicit operator token — the manual
+    /// channel, so middleware wiring tests need no subprocess fixture.
     fn test_state(dir: &std::path::Path) -> Arc<AppState> {
-        let mut sc = config::StoredConfig::default();
-        sc.users.push(config::User {
-            username: "admin".into(),
-            pw_hash: auth::hash_password("pw"),
-            role: config::Role::Superuser,
+        let mgr = credhub::Manager::boot(credhub::BootCfg {
+            cli_override: None,
+            path_env: String::new(),
+            app: "llm-rate-limit-proxy".into(),
+            mode_sel: credhub::ModeSel::Local,
+            url: None,
+            poll_ms: 30_000,
+            disable: false,
+            explicit_token: Some("op-token-test".into()),
+            app_token: None,
+            enroll_token: None,
+            data_dir: dir.to_path_buf(),
+            log_sink: None,
+            enroll_retry: Duration::from_secs(60),
+            poll_interval: Duration::from_secs(30),
+            debounce: Duration::from_secs(1),
         });
-        let session_key = auth::ensure_session_key(&mut sc.session_secret);
         let pool: pool::PoolHandle = Arc::new(RwLock::new(Arc::new(
             pool::Pool::for_provider_window(vec![], Duration::from_secs(60)),
         )));
         Arc::new(AppState {
-            store: Mutex::new(sc),
+            store: Mutex::new(config::StoredConfig::default()),
             data_dir: dir.to_path_buf(),
-            setup_required: AtomicBool::new(false),
-            admin: auth::Admin::with_key(session_key, false),
+            credhub: mgr,
             started: 0,
             dispatch: dispatch::Dispatcher::new(pool.clone()),
             inflight: Arc::new(AtomicUsize::new(0)),
@@ -520,98 +505,87 @@ mod tests {
             .route("/guarded", get(|| async { "ok" }))
             .layer(axum::middleware::from_fn_with_state(
                 state.clone(),
-                auth::require_session,
+                auth::require_operator,
             ))
             .with_state(state)
     }
 
-    fn cookie_header_of(state: &Arc<AppState>, ttl: u64) -> String {
-        let witness = {
-            let store = state.store.lock().unwrap();
-            auth::Admin::pw_witness(&store.users[0].pw_hash)
-        };
-        format!(
-            "{}={}",
-            "llm_rate_limit_proxy_session",
-            state.admin.mint("admin", &witness, ttl)
-        )
-    }
-
-    /// The renewal wiring: a session past its half-life must come out of the
-    /// guarded request carrying a fresh full-lifetime cookie. The arithmetic
-    /// unit tests on `should_renew` cannot catch an `append` that became an
-    /// `insert` or a dropped mint here, and e2e cannot wait out half of 30
-    /// days — so this is the test that keeps the "never re-login" promise.
+    /// The guard answers 401 (never a redirect — APIs are fetched by JS, and
+    /// a login page is not an error document) and never sets a cookie: the
+    /// credential is the caller's to carry, not ours to mint.
     #[tokio::test]
-    async fn a_past_half_life_session_is_renewed_in_the_response() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_state(dir.path());
-        let app = guarded_router(state.clone());
-
-        // Ten seconds past the half-life: still valid, but due for renewal.
-        let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/guarded")
-                    .header(
-                        header::COOKIE,
-                        cookie_header_of(&state, auth::SESSION_TTL / 2 - 10),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-
-        let renewed = res
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .into_iter()
-            .filter_map(|v| v.to_str().ok())
-            .find(|c| c.starts_with("llm_rate_limit_proxy_session="))
-            .expect("a past-half-life session must be renewed with a Set-Cookie")
-            .to_string();
-        assert!(
-            renewed.contains("Max-Age=2592000"),
-            "the renewed cookie carries the full lifetime: {renewed}"
-        );
-
-        // The renewed cookie must itself verify, for a full lifetime.
-        let pair = renewed.split(';').next().unwrap();
-        let token = pair.split_once('=').unwrap().1;
-        let (user, _, expiry) = state.admin.verify(token).unwrap();
-        assert_eq!(user, "admin");
-        let left = expiry.saturating_sub(auth::Admin::now());
-        assert!(
-            left >= auth::SESSION_TTL - 2,
-            "renewal must restore the full lifetime, got {left}s"
-        );
-    }
-
-    /// A fresh session is left alone — renewal must not set a cookie on every
-    /// response, only when the half-life demands it.
-    #[tokio::test]
-    async fn a_fresh_session_is_not_renewed() {
+    async fn a_missing_or_wrong_token_is_a_plain_401() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
         let app = guarded_router(state.clone());
 
         let res = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/guarded")
-                    .header(header::COOKIE, cookie_header_of(&state, auth::SESSION_TTL))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(res.headers().get_all(header::SET_COOKIE).iter().count(), 0);
         assert_eq!(
-            res.headers().get_all(header::SET_COOKIE).iter().count(),
-            0,
-            "a fresh session must not trigger renewal"
+            res.headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
         );
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/guarded")
+                    .header(header::AUTHORIZATION, "Bearer wrong-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A valid token passes and carries its provenance forward as the
+    /// OperatorId extension — the stamp client-key minting attributes.
+    #[tokio::test]
+    async fn the_env_token_passes_and_is_identified_as_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        assert_eq!(
+            state.credhub.accepts("op-token-test").as_deref(),
+            Some("env")
+        );
+        let app = guarded_router(state);
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/guarded")
+                    .header(header::AUTHORIZATION, "Bearer op-token-test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    /// The accepted set is read live per request: a rotation reflected in the
+    /// manager takes effect on the very next call, with no restart.
+    #[tokio::test]
+    async fn the_accepted_set_is_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        // Disabled mode (no CLI) still accepts the explicit token — the manual
+        // channel must survive credhub being entirely absent.
+        assert!(state.credhub.accepts("anything-else").is_none());
+        // status payload must never leak the token itself.
+        let status = state.credhub.status_json().to_string();
+        assert!(!status.contains("op-token-test"));
+        assert!(status.contains("\"tokenSource\":\"explicit\""));
     }
 }

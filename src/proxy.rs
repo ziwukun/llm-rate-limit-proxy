@@ -488,13 +488,6 @@ pub async fn handle(
     // Wall clock for the access line: what the client actually waited, including
     // queueing and retries, not just the last upstream hop.
     let t0 = Instant::now();
-    if state.setup_required.load(Ordering::Relaxed) {
-        return err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "setup_required",
-            "setup required",
-        );
-    }
 
     // Keyed auth: a valid client key must be presented. Its label is the metrics
     // dimension for "who" — trusted (admin-set), never the secret.

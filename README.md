@@ -39,8 +39,10 @@ curl -fsSL https://raw.githubusercontent.com/0xSteph/llm-rate-limit-proxy/master
 ```
 
 Downloads the right binary, verifies its checksum, installs a hardened systemd
-service, and starts it. Open `http://localhost:8000`, and the wizard walks you
-through an admin account, your first provider key, and mints your client key.
+service, and starts it. Open `http://localhost:8000` and paste a credhub token
+on the login page (see [Console authentication](#console-authentication-credhub);
+`LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN` in the service env is the no-credhub
+escape hatch), then add your first provider in Settings and mint a client key.
 
 Then point your harness at it:
 
@@ -62,7 +64,7 @@ Re-run the installer to upgrade; your keys and settings are untouched.
 
 ### Two protocols, one endpoint
 
-Each provider declares which wire protocol it speaks, picked in the setup wizard
+Each provider declares which wire protocol it speaks, picked when the provider is added
 or when you add it later:
 
 | Protocol | Client sends | Upstream gets | Client auth |
@@ -136,9 +138,9 @@ the limit stops being *your* problem and becomes the proxy's.
 
 **Operations**
 
-- Setup wizard, session auth, client API keys stored only as digests
+- credhub token auth for the console, client API keys stored only as digests
 - Runtime settings, all live with no restart: providers, provider keys, client
-  keys, virtual models, operator accounts, and limits
+  keys, virtual models, and limits
 - Content-blind metrics (counts, sizes, latencies — never message content),
   persisted snapshots for range views, and a dashboard
 - `/api/pressure` reports models held back by provider-side limits, so a stalled
@@ -246,23 +248,52 @@ capability.
 |---|---|---|
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Bind address. Loopback by default — this process holds every provider key and terminates no TLS, so set `HOST=0.0.0.0` only behind a reverse proxy |
 | `DATA_DIR` | `data` | Where the config store and history live |
-| `TRUST_PROXY` | `false` | Trust `X-Forwarded-Proto`; marks the session cookie `Secure` |
+| `LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN` | – | Manual operator token: always accepted on the console. The escape hatch when credhub is absent |
+| `LLM_RATE_LIMIT_PROXY_CRED_CLI` | `cred` on PATH | How to reach the credhub consumer CLI (a whole command line, e.g. `/opt/homebrew/bin/cred`) |
+| `LLM_RATE_LIMIT_PROXY_CREDHUB_APP` | `llm-rate-limit-proxy` | The credhub app name this proxy enrolls as |
+| `LLM_RATE_LIMIT_PROXY_CREDHUB_MODE` | `auto` | `auto` / `local` (CLI + shared dir) / `remote` (CLI + `--url`, forced) |
+| `LLM_RATE_LIMIT_PROXY_CREDHUB_URL` | – | Remote credhub base URL (`CREDHUB_URL` also honored); auto mode falls back to it when the local share dir is broken |
+| `LLM_RATE_LIMIT_PROXY_CREDHUB_POLL_MS` | `30000` | Remote-mode refresh polling interval (min 5000) |
+| `LLM_RATE_LIMIT_PROXY_CREDHUB_DISABLE` | – | `1` disables credhub integration entirely (env token still works) |
+| `CREDHUB_APP_TOKEN` / `CREDHUB_ENROLL_TOKEN` | – | Remote-mode credentials, passed to the CLI via env, never argv |
 
-Everything else is managed in Settings and applies live. Until setup completes
-the data plane is closed and browsers are sent to the wizard.
+Everything else is managed in Settings and applies live. On first boot the
+proxy enrolls itself with credhub (`cred enroll llm-rate-limit-proxy`); the
+operator pastes that credential's token into `/login` and adds providers in
+Settings. No accounts, no wizard.
+
+### Console authentication (credhub)
+
+Operator login is a credhub credential — the same scheme git-swimlanes uses.
+There are no usernames or passwords anywhere in this server.
+
+- Every console API (and `/metrics`) requires `Authorization: Bearer <token>`
+  where the token is any **active** credential of the credhub app. Rotation,
+  lockout, and revocation in credhub take effect on the next request, with no
+  restart: a local `cred watch` (or 30 s polling in remote mode) refreshes the
+  accepted set in place.
+- Multiple devices can each hold their own credential (`cred enroll
+  llm-rate-limit-proxy --label laptop`); the accepted set is the union, and
+  each credential can be locked or revoked independently.
+- `GET /auth/status` (anonymous, token-free) tells the login page what is
+  wrong — locked, revoked, still enrolling, or credhub absent — and how to
+  get a token. `POST /auth/verify` checks a pasted token before the browser
+  persists it.
+- The client API keys for `/v1/...` are a separate surface and unchanged:
+  they are minted in Settings and stored only as digests.
 
 ## Operations
 
 ### Monitoring
 
-`GET /metrics` serves Prometheus text. It accepts either a console session or
-HTTP Basic with any operator account, and answers `401` rather than redirecting,
-because a scraper cannot follow a redirect into a login page.
+`GET /metrics` serves Prometheus text. It requires the same operator Bearer
+token as the console and answers `401` rather than redirecting, because a
+scraper cannot follow a redirect into a login page.
 
 ```yaml
 scrape_configs:
   - job_name: llm-rate-limit-proxy
-    basic_auth: { username: admin, password: your-password }
+    bearer_token: your-credhub-token
     static_configs: [{ targets: ["localhost:8000"] }]
 ```
 
@@ -272,8 +303,10 @@ balancers and container probes.
 ### Backup
 
 Everything that matters is one file: `DATA_DIR/config.json`. It holds your
-provider keys, the digests of every client key, operator password hashes,
-aliases and settings. Lose it and you re-enter every key by hand.
+provider keys, the digests of every client key, aliases and settings. Lose it
+and you re-enter every key by hand. (`DATA_DIR/credhub_tokens.json`, if
+present, is only the remote-mode token cache — delete it to force a fresh
+enroll.)
 
 ```sh
 install -m 600 /path/to/data/config.json /somewhere/safe/config.json
@@ -285,10 +318,9 @@ least the same protection as the machine it came from.
 `history.jsonl` alongside it is metrics snapshots only. Losing it costs you the
 range views and nothing else.
 
-To restore, drop the file into an empty `DATA_DIR` and start. No import step and
-no re-setup: the wizard stays closed because a superuser already exists.
-Verified — a restored instance came back with all 13 lanes, the original
-password, and previously minted client keys still working.
+To restore, drop the file into an empty `DATA_DIR` and start. No import step:
+console access is the credhub credential, so a restored instance comes back
+with all its lanes and previously minted client keys still working.
 
 ## Security posture
 
@@ -298,24 +330,28 @@ password, and previously minted client keys still working.
 - The container is a 6.6 MB `scratch` image — no shell, no package manager, no
   libc — running as an unprivileged uid with a read-only root filesystem and
   all capabilities dropped.
-- Reconfiguring the server is administrator-only. Client keys are self-service
-  but owner-scoped: you can retire your own, not someone else's.
-- Sessions are bound to the password they were issued against, so a reset ends
-  every live session for that account immediately.
-- Sessions persist: a browser signs in once and stays signed in across
-  restarts — the signing key lives in the config store and the cookie rides a
-  30-day lifetime that silently renews on use. Logout clears the cookie on
-  that browser only; to end a session server-side (a copied cookie, a shared
-  machine), change the password, which ends every session at once.
+- Console auth is a credhub credential (Bearer token, constant-time compared
+  after SHA-256 on both sides). Whoever holds an active token is an operator:
+  per-person control is credhub's lock/rotate/revoke, effective on the next
+  request. No passwords exist to leak or brute-force.
+- Acknowledged trade: the console token lives in the browser's `localStorage`
+  and the console pages ship inline scripts, so the CSP allows `unsafe-inline`
+  for scripts and styles. That is the same trade git-swimlanes makes — an XSS
+  in the console could read the token, and the server sets no cookies, which
+  is why CSRF is not a console concern.
 - Client key secrets are stored only as SHA-256 digests and shown exactly once.
+- credhub tokens never appear in any response body or log (logs carry masks
+  only); all credhub interaction goes through the `cred` CLI subprocess, and
+  remote credentials ride env vars, never argv.
 - CI runs fmt, clippy (`-D warnings`), tests, a release build, the load test,
   and a dependency audit on every push, plus the audit weekly.
 - The parsers that read untrusted bytes — request paths and bodies, upstream
-  headers, session cookies, the config store — carry property tests asserting
-  they never panic and never falsely accept, on generated hostile input.
+  headers, the config store, cred CLI output — carry property or fixture
+  tests asserting they never panic and never falsely accept.
 
-TLS is not built in — terminate it at a reverse proxy and set `TRUST_PROXY=true`
-so the session cookie is marked `Secure`.
+TLS is not built in — terminate it at a reverse proxy (or reach a remote
+credhub over Tailscale). The console token rides the `Authorization` header;
+send it over TLS like any other bearer credential.
 
 ## Tests
 

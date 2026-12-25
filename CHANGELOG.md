@@ -1,20 +1,30 @@
 # Changelog
 
-Notable changes, newest first. Versions follow [semver](https://semver.org).
-
-## Unreleased
+## [Unreleased]
 
 ### Changed
 
-- **Sessions persist.** The console's "sign in once per browser" promise is now
-  real: the session-signing key is stored in the config store instead of being
-  regenerated at each boot, so restarting the proxy no longer signs anybody
-  out, and the session cookie's lifetime grows from 12 hours to 30 days with
-  sliding renewal — any visit past the half-life silently re-mints the cookie
-  for another 30 days, so a browser in regular use never sees the login page.
-  A browser left idle for a month, a password change, or clearing the stored
-  key ends sessions as before. The first boot after upgrading generates the
-  key and asks every browser to sign in one last time.
+- **Console authentication moved to credhub** (the git-swimlanes scheme):
+  operator login is now a Bearer token — any active credential of the
+  credhub app `llm-rate-limit-proxy` — instead of username/password accounts.
+  The accepted set refreshes live (local `cred watch` / remote 30 s polling),
+  so rotation, lockout and revocation in credhub take effect on the next
+  request without a restart. The login page probes the anonymous
+  `GET /auth/status` for guidance and validates pasted tokens via
+  `POST /auth/verify`.
+- `/metrics` now wants the same Bearer token (Prometheus `bearer_token:`)
+  instead of session-or-Basic.
+- Removed: the first-run setup wizard, operator user management
+  (`POST /api/settings/users`), roles, session cookies, `TRUST_PROXY`.
+  Old stores carrying `users`/`session_secret` load unchanged and shed the
+  stale fields on the next save. First-run onboarding is now: boot (the proxy
+  self-enrolls with credhub) → paste token on `/login` → add providers in
+  Settings.
+- Added `LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN` (manual operator token, the
+  escape hatch when credhub is absent) and the `LLM_RATE_LIMIT_PROXY_CRED*`
+  env family documented in the README.
+
+Notable changes, newest first. Versions follow [semver](https://semver.org).
 
 ## 0.2.0
 

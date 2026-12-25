@@ -18,23 +18,6 @@ use serde_json::json;
 
 use crate::{auth, config, pool, AppState};
 
-fn forbidden(message: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({"error": {"message": message, "code": "forbidden"}})),
-    )
-        .into_response()
-}
-
-fn is_admin(state: &AppState, username: &str) -> bool {
-    let store = state.store.lock().unwrap();
-    store
-        .users
-        .iter()
-        .find(|u| u.username == username)
-        .is_some_and(|u| u.role.is_admin())
-}
-
 fn bad_request(message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -68,12 +51,14 @@ fn apply(state: &Arc<AppState>) -> Result<(), String> {
 /// they have to be sent upstream, but nothing needs to render them back, and a
 /// settings page that displays live credentials is a screenshot away from
 /// leaking them.
+///
+/// There are no roles anymore: a credential that passed `require_operator` is
+/// the whole authorization, so every operator sees the whole console (the
+/// credhub admin page is where per-person lockout lives).
 pub async fn view(
     State(state): State<Arc<AppState>>,
-    Extension(who): Extension<auth::SessionUser>,
+    Extension(_who): Extension<auth::OperatorId>,
 ) -> Json<serde_json::Value> {
-    let admin = is_admin(&state, who.name());
-    let me = who.name().to_string();
     let store = state.store.lock().unwrap();
     Json(json!({
         "providers": store.providers.iter().map(|p| json!({
@@ -87,16 +72,12 @@ pub async fn view(
                 "owner": k.owner,
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "clients": store.clients.iter().filter(|c| admin || c.owner == me).map(|c| json!({
+        "clients": store.clients.iter().map(|c| json!({
             "label": c.label,
             "last4": c.last4,
             "owner": c.owner,
         })).collect::<Vec<_>>(),
         "aliases": store.aliases,
-        "users": store.users.iter().filter(|_| admin).map(|u| json!({
-            "username": u.username,
-            "role": u.role,
-        })).collect::<Vec<_>>(),
         "settings": store.settings,
     }))
 }
@@ -399,13 +380,14 @@ pub enum ClientAction {
 ///
 /// A minted secret is returned exactly once and never stored — only its digest
 /// is kept — so there is no path, for an operator or an attacker with the config
-/// file, to read an existing key back out.
+/// file, to read an existing key back out. The owner stamp is the credhub
+/// credential label that minted it (provenance for the table, never a secret);
+/// with roles gone, any operator may retire any key.
 pub async fn clients(
     State(state): State<Arc<AppState>>,
-    Extension(who): Extension<auth::SessionUser>,
+    Extension(who): Extension<auth::OperatorId>,
     Json(action): Json<ClientAction>,
 ) -> Response {
-    let admin = is_admin(&state, who.name());
     let mut store = state.store.lock().unwrap();
     let minted = match action {
         ClientAction::Mint { label } => {
@@ -413,21 +395,16 @@ pub async fn clients(
             if label.is_empty() {
                 return bad_request("label must not be empty");
             }
-            // Stamped with the caller so revocation can be scoped, and so a
-            // shared pool can tell whose credential is whose.
+            // Stamped with the caller's credential label so a shared pool can
+            // tell whose key is whose.
             let (secret, record) = auth::new_client_key(&label, who.name());
             store.clients.push(record);
             Some(secret)
         }
         ClientAction::Revoke { last4 } => {
-            let Some(target) = store.clients.iter().find(|c| c.last4 == last4) else {
+            let Some(_target) = store.clients.iter().find(|c| c.last4 == last4) else {
                 return bad_request("no client key ending in that");
             };
-            // Anyone may retire their own credential; only an admin may retire
-            // somebody else's.
-            if target.owner != who.name() && !admin {
-                return forbidden("that client key belongs to another user");
-            }
             store.clients.retain(|c| c.last4 != last4);
             None
         }
@@ -447,89 +424,6 @@ pub async fn clients(
             .into_response(),
         None => (StatusCode::OK, Json(json!({"ok": true}))).into_response(),
     }
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum UserAction {
-    Add {
-        username: String,
-        password: String,
-        admin: Option<bool>,
-    },
-    Remove {
-        username: String,
-    },
-    SetPassword {
-        username: String,
-        password: String,
-    },
-}
-
-/// Shortest password accepted. Long enough to be worth the PBKDF2 work factor,
-/// short enough not to push anyone toward reuse.
-const MIN_PASSWORD: usize = 10;
-
-/// Add, remove, or re-password an operator account.
-///
-/// The superuser cannot be removed. It is the account that always exists, so
-/// deleting it is the one mistake that locks everybody out of a running proxy
-/// with no way back in short of editing the store on disk.
-pub async fn users(State(state): State<Arc<AppState>>, Json(action): Json<UserAction>) -> Response {
-    let snapshot = {
-        let mut store = state.store.lock().unwrap();
-        match action {
-            UserAction::Add {
-                username,
-                password,
-                admin,
-            } => {
-                let username = username.trim().to_string();
-                if username.is_empty() {
-                    return bad_request("username must not be empty");
-                }
-                if password.chars().count() < MIN_PASSWORD {
-                    return bad_request(&format!(
-                        "password must be at least {MIN_PASSWORD} characters"
-                    ));
-                }
-                if store.users.iter().any(|u| u.username == username) {
-                    return bad_request("that username is taken");
-                }
-                store.users.push(config::User {
-                    username,
-                    pw_hash: auth::hash_password(&password),
-                    role: if admin.unwrap_or(false) {
-                        config::Role::Admin
-                    } else {
-                        config::Role::User
-                    },
-                });
-            }
-            UserAction::Remove { username } => {
-                let Some(user) = store.users.iter().find(|u| u.username == username) else {
-                    return bad_request("no user by that name");
-                };
-                if user.role == config::Role::Superuser {
-                    return bad_request("the superuser cannot be removed");
-                }
-                store.users.retain(|u| u.username != username);
-            }
-            UserAction::SetPassword { username, password } => {
-                if password.chars().count() < MIN_PASSWORD {
-                    return bad_request(&format!(
-                        "password must be at least {MIN_PASSWORD} characters"
-                    ));
-                }
-                let Some(user) = store.users.iter_mut().find(|u| u.username == username) else {
-                    return bad_request("no user by that name");
-                };
-                user.pw_hash = auth::hash_password(&password);
-            }
-        }
-        store.clone()
-    };
-    saved(config::save(&state.data_dir, &snapshot))
 }
 
 #[derive(Deserialize)]

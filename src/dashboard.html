@@ -270,6 +270,7 @@
       <div id="s-pressure-wrap" class="hidden"><span data-i18n="dash_strip_held_back">held back</span><b id="s-pressure" style="color:var(--warn,#e0a030)">–</b></div>
     </div>
     <button id="lang-btn" class="langbtn" type="button" data-i18n-title="lang_btn_title" title="Switch language">EN / 中文</button>
+    <button id="logout-btn" class="langbtn" type="button" data-i18n-title="dash_logout_title" title="Sign out">⎋</button>
   </header>
 
   <!--
@@ -507,17 +508,6 @@
     </div>
 
     <div class="panel card" style="margin-top:8px">
-      <h2 data-i18n="dash_h_operators">Operators</h2>
-      <div id="cfg-users"></div>
-      <form class="row" data-post="/api/settings/users" data-action="add">
-        <input name="username" placeholder="username" data-i18n-placeholder="dash_ph_username" size="14" required>
-        <input name="password" type="password" placeholder="password (10+ chars)" data-i18n-placeholder="dash_ph_password" size="22" required>
-        <label class="chk"><input name="admin" type="checkbox"> <span data-i18n="dash_chk_admin">admin</span></label>
-        <button type="submit" data-i18n="dash_btn_add_operator">add operator</button>
-      </form>
-    </div>
-
-    <div class="panel card" style="margin-top:8px">
       <h2 data-i18n="dash_h_limits">Limits</h2>
       <form class="row" data-post="/api/settings/limits" data-plain="1">
         <label><span data-i18n="dash_lbl_max_inflight">max in-flight</span> <input name="max_inflight" type="number" min="1" size="6" id="lim-inflight"></label>
@@ -543,6 +533,7 @@
   const I18N = {
     en: {
       lang_btn_title: "Switch language",
+      dash_logout_title: "Sign out (clears the stored token)",
       dash_title: "LLM Rate Limit Proxy · console",
       dash_tag_gateway_console: "gateway · console",
       dash_strip_status: "status",
@@ -638,11 +629,6 @@
       dash_ph_alias_name: "alias name",
       dash_ph_targets: "provider:model, provider:model  (tried in order)",
       dash_btn_save_alias: "save alias",
-      dash_h_operators: "Operators",
-      dash_ph_username: "username",
-      dash_ph_password: "password (10+ chars)",
-      dash_chk_admin: "admin",
-      dash_btn_add_operator: "add operator",
       dash_h_limits: "Limits",
       dash_lbl_max_inflight: "max in-flight",
       dash_lbl_catalog_ttl: "catalog ttl (s)",
@@ -705,16 +691,13 @@
       dash_sth_name: "name",
       dash_sth_targets_order: "targets, tried in order",
       dash_empty_no_virtual_models: "no virtual models defined",
-      dash_note_operator_removed: "operator {username} removed",
-      dash_sth_username: "username",
-      dash_sth_role: "role",
-      dash_empty_only_you: "only you (a plain user sees no list)",
       dash_note_saved: "saved",
       dash_empty_no_usage: "No usage recorded yet.",
       dash_savings_note: "What this traffic would have cost at the rates shown, against $0 actually spent on free tiers. Models without a configured rate are priced at the ${in}/${out} default. Rates are assumptions and editable in config; totals persist across restarts.",
     },
     zh: {
       lang_btn_title: "切换语言",
+      dash_logout_title: "退出（清除本地 token）",
       dash_title: "LLM Rate Limit Proxy · 控制台",
       dash_tag_gateway_console: "网关 · 控制台",
       dash_strip_status: "状态",
@@ -810,11 +793,6 @@
       dash_ph_alias_name: "别名",
       dash_ph_targets: "provider:model, provider:model（按顺序尝试）",
       dash_btn_save_alias: "保存别名",
-      dash_h_operators: "操作员",
-      dash_ph_username: "用户名",
-      dash_ph_password: "密码（至少 10 个字符）",
-      dash_chk_admin: "管理员",
-      dash_btn_add_operator: "添加操作员",
       dash_h_limits: "限制",
       dash_lbl_max_inflight: "最大并发数",
       dash_lbl_catalog_ttl: "目录缓存 TTL（秒）",
@@ -877,10 +855,6 @@
       dash_sth_name: "名称",
       dash_sth_targets_order: "目标（按顺序尝试）",
       dash_empty_no_virtual_models: "尚未定义虚拟模型",
-      dash_note_operator_removed: "操作员 {username} 已删除",
-      dash_sth_username: "用户名",
-      dash_sth_role: "角色",
-      dash_empty_only_you: "只有你（普通用户看不到列表）",
       dash_note_saved: "已保存",
       dash_empty_no_usage: "尚无用量记录。",
       dash_savings_note: "按所示费率计算这些流量本应花费的金额，与之对照的是免费额度上实际支出的 $0。未配置费率的模型按默认费率 ${in}/${out} 计价。费率只是配置中的假设值，可在配置文件中修改；总计跨重启保留。",
@@ -916,9 +890,47 @@
   let cfg = {}, stats = {}, hist = [], pressure = [], savings = {};
   const sortState = {}; // per-table
 
+  // --- operator credential -------------------------------------------------
+  // The console rides a Bearer token stored here (the git-swimlanes scheme):
+  // /login persists it after /auth/verify accepts it, and the ⎋ button is the
+  // whole of "logout" — clear it and bounce to the login page.
+  const TOKEN_KEY = "lrlp_token";
+  function getToken() {
+    try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (_) { return ""; }
+  }
+  function dropToken() {
+    try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* keep */ }
+    location.href = "/login";
+  }
+  $("logout-btn").addEventListener("click", dropToken);
+
+  function authHeaders(extra) {
+    const h = Object.assign({}, extra);
+    const tok = getToken();
+    if (tok) h["Authorization"] = "Bearer " + tok;
+    return h;
+  }
+
+  // A 401 with a stored token gets exactly one silent retry after ~800ms —
+  // it covers the race between /login persisting a just-verified token and
+  // the first burst of requests (swimlanes paces its 401s the same way).
+  // Still 401 after the retry → the token is rotated out or revoked: clear
+  // it and go collect a fresh one.
+  async function fetchAuthed(url, opts) {
+    const call = () => fetch(url, Object.assign({ credentials: "same-origin" }, opts,
+      { headers: authHeaders(opts && opts.headers) }));
+    let r = await call();
+    if (r.status === 401 && getToken()) {
+      await new Promise((res) => setTimeout(res, 800));
+      r = await call();
+    }
+    if (r.status === 401) dropToken();
+    return r;
+  }
+
   async function getJSON(url) {
-    const r = await fetch(url, { credentials: "same-origin" });
-    if (r.status === 303 || r.status === 401) { location.href = "/login"; return null; }
+    const r = await fetchAuthed(url);
+    if (r.status === 401) return null;
     if (!r.ok) throw new Error(url + " → " + r.status);
     return r.json();
   }
@@ -1252,8 +1264,8 @@
   }
 
   async function settingsPost(path, payload) {
-    const r = await fetch(path, {
-      method: "POST", credentials: "same-origin",
+    const r = await fetchAuthed(path, {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
@@ -1267,7 +1279,7 @@
   }
 
   async function loadSettings() {
-    const r = await fetch("/api/settings", { credentials: "same-origin" });
+    const r = await fetchAuthed("/api/settings");
     if (!r.ok) return;
     cfg2 = await r.json();
     renderSettings();
@@ -1360,14 +1372,6 @@
       actionBtn(t("dash_btn_remove"), true, () => act("/api/settings/aliases",
         { action: "remove", name: a.name }, t("dash_note_alias_removed", { name: a.name }))),
     ]), [t("dash_sth_name"), t("dash_sth_targets_order"), ""]) : null, t("dash_empty_no_virtual_models"));
-
-    const us = cfg2.users || [];
-    fill("cfg-users", us.length ? table(us.map((u) => [
-      u.username, u.role,
-      u.role === "superuser" ? "" : actionBtn(t("dash_btn_remove"), true, () =>
-        act("/api/settings/users", { action: "remove", username: u.username },
-            t("dash_note_operator_removed", { username: u.username }))),
-    ]), [t("dash_sth_username"), t("dash_sth_role"), ""]) : null, t("dash_empty_only_you"));
 
     const st = cfg2.settings || {};
     if ($("lim-inflight").value === "") $("lim-inflight").value = st.max_inflight ?? "";

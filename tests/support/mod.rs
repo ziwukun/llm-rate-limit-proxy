@@ -1,7 +1,7 @@
-//! End-to-end test harness: boots the real `llm-rate-limit-proxy` binary against a throwaway
-//! DATA_DIR on a free port, waits for it to become healthy, and exposes a cookie-
-//! aware HTTP client that does not auto-follow redirects (so tests can assert on
-//! the fail-closed 303s).
+//! End-to-end test harness: boots the real `llm-rate-limit-proxy` binary against a
+//! throwaway DATA_DIR on a free port, waits for it to become healthy, and exposes
+//! an HTTP client that does not auto-follow redirects (so tests can assert on raw
+//! status codes).
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
@@ -25,14 +25,32 @@ impl Server {
         Self::start_with_env(&[]).await
     }
 
+    /// Boots with the isolation defaults (credhub disabled + the operator
+    /// token) plus any extra knobs. `extra` wins on key collision, so a
+    /// credhub-specific test can re-enable the integration explicitly.
     pub async fn start_with_env(extra: &[(&str, &str)]) -> Server {
-        Self::spawn(tempfile::tempdir().unwrap(), extra).await
+        let mut env: Vec<(&str, &str)> = default_env().to_vec();
+        for (k, v) in extra {
+            env.retain(|(ek, _)| ek != k);
+            env.push((k, v));
+        }
+        Self::spawn(tempfile::tempdir().unwrap(), &env).await
     }
 
     /// Boot against a caller-supplied DATA_DIR — the entry point for restart
     /// scenarios, where the second boot must see the first boot's store.
     pub async fn start_at_dir(dir: tempfile::TempDir) -> Server {
-        Self::spawn(dir, &[]).await
+        Self::start_at_dir_with_env(dir, &[]).await
+    }
+
+    /// `start_at_dir` with explicit env additions over the isolation defaults.
+    pub async fn start_at_dir_with_env(dir: tempfile::TempDir, extra: &[(&str, &str)]) -> Server {
+        let mut env: Vec<(&str, &str)> = default_env().to_vec();
+        for (k, v) in extra {
+            env.retain(|(ek, _)| ek != k);
+            env.push((k, v));
+        }
+        Self::spawn(dir, &env).await
     }
 
     /// Stop the process and hand back its DATA_DIR so a fresh binary can boot
@@ -51,32 +69,6 @@ impl Server {
             .as_ref()
             .expect("a running server still holds its DATA_DIR")
             .path()
-    }
-
-    /// Log in and return the full `Set-Cookie` header of the session cookie,
-    /// attributes included, for assertions on the cookie's lifetime.
-    pub async fn login_set_cookie(&self, username: &str, password: &str) -> String {
-        let r = self.login(username, password).await;
-        assert_eq!(r.status(), 303, "login must succeed to harvest a cookie");
-        r.headers()
-            .get_all(reqwest::header::SET_COOKIE)
-            .into_iter()
-            .filter_map(|v| v.to_str().ok())
-            .find(|c| c.starts_with("llm_rate_limit_proxy_session="))
-            .expect("a successful login sets the session cookie")
-            .to_string()
-    }
-
-    /// The `name=value` half of a `Set-Cookie` header, ready to send back in a
-    /// `Cookie:` header — for carrying a session across a restart, where the
-    /// new server gets a fresh cookie jar.
-    pub fn cookie_pair(set_cookie: &str) -> String {
-        set_cookie
-            .split(';')
-            .next()
-            .unwrap_or(set_cookie)
-            .trim()
-            .to_string()
     }
 
     /// Boot with a pre-written config store (superuser already set up), for
@@ -105,7 +97,6 @@ impl Server {
 
         let base_url = format!("http://127.0.0.1:{port}");
         let client = reqwest::Client::builder()
-            .cookie_store(true)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
@@ -147,7 +138,7 @@ impl Server {
             .expect("POST failed")
     }
 
-    /// A request from a brand-new client with no cookies — an anonymous browser.
+    /// A request from a brand-new client with no credentials — an anonymous browser.
     pub async fn get_anon(&self, path: &str) -> reqwest::Response {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -159,59 +150,102 @@ impl Server {
             .expect("GET failed")
     }
 
-    pub async fn complete_wizard(
-        &self,
-        username: &str,
-        password: &str,
-        provider: &str,
-        base_url: &str,
-        api_key: &str,
-    ) -> reqwest::Response {
-        self.post_form(
-            "/setup",
-            &[
-                ("username", username),
-                ("password", password),
-                ("provider_name", provider),
-                ("base_url", base_url),
-                ("api_key", api_key),
-            ],
-        )
-        .await
-    }
-
-    pub async fn login(&self, username: &str, password: &str) -> reqwest::Response {
-        self.post_form("/login", &[("username", username), ("password", password)])
-            .await
-    }
-
-    pub async fn logout(&self) -> reqwest::Response {
+    /// GET with the operator Bearer token attached.
+    pub async fn get_op(&self, path: &str) -> reqwest::Response {
         self.client
-            .post(format!("{}/logout", self.base_url))
+            .get(format!("{}{path}", self.base_url))
+            .bearer_auth(OP_TOKEN)
+            .send()
+            .await
+            .expect("GET failed")
+    }
+
+    /// POST JSON with the operator Bearer token attached.
+    pub async fn post_json_op(&self, path: &str, body: serde_json::Value) -> reqwest::Response {
+        self.client
+            .post(format!("{}{path}", self.base_url))
+            .bearer_auth(OP_TOKEN)
+            .json(&body)
             .send()
             .await
             .expect("POST failed")
     }
+}
 
-    /// Complete setup and return the one-time client key from the response page.
-    pub async fn complete_wizard_get_key(
-        &self,
-        username: &str,
-        password: &str,
-        provider: &str,
-        base_url: &str,
-        api_key: &str,
-    ) -> String {
-        let body = self
-            .complete_wizard(username, password, provider, base_url, api_key)
-            .await
-            .text()
-            .await
-            .unwrap();
-        let start = body.find("<pre>").expect("client key in setup page") + "<pre>".len();
-        let end = start + body[start..].find("</pre>").expect("closing </pre>");
-        body[start..end].to_string()
+/// The operator token every console-authenticated test presents. The env token
+/// channel is the manual path in production and the deterministic one here:
+/// the default spawn env also carries LLM_RATE_LIMIT_PROXY_CREDHUB_DISABLE=1,
+/// so a developer machine with a real `cred` on PATH cannot leak test runs
+/// into their real ledger.
+pub const OP_TOKEN: &str = "test-operator-token";
+
+/// The env every default server boot carries.
+pub fn default_env() -> [(&'static str, &'static str); 2] {
+    [
+        ("LLM_RATE_LIMIT_PROXY_CREDHUB_DISABLE", "1"),
+        ("LLM_RATE_LIMIT_PROXY_OPERATOR_TOKEN", OP_TOKEN),
+    ]
+}
+
+/// A store with one provider — the seed that used to be the wizard's job.
+/// Returns the store and a client key's secret.
+pub fn store_with_provider(
+    name: &str,
+    mock_url: &str,
+    api_key: &str,
+) -> (llm_rate_limit_proxy::config::StoredConfig, String) {
+    use llm_rate_limit_proxy::config::{Provider, ProviderKey, StoredConfig, STORE_VERSION};
+    let (secret, rec) = llm_rate_limit_proxy::auth::new_client_key("test", "main");
+    let store = StoredConfig {
+        version: STORE_VERSION,
+        providers: vec![Provider {
+            name: name.into(),
+            base_url: mock_url.to_string(),
+            protocol: Default::default(),
+            keys: vec![ProviderKey {
+                key: api_key.into(),
+                enabled: true,
+                rpm: 40,
+                owner: "main".into(),
+            }],
+        }],
+        clients: vec![rec],
+        aliases: vec![],
+        settings: Default::default(),
+    };
+    (store, secret)
+}
+
+/// Boot a server seeded with one provider and the operator token env — the
+/// replacement for the old wizard+login dance. Returns the server and the
+/// seeded client key.
+pub async fn boot_with_key(name: &str, mock_url: &str, api_key: &str) -> (Server, String) {
+    let (store, key) = store_with_provider(name, mock_url, api_key);
+    let s = Server::start_seeded(&store, &default_env()).await;
+    (s, key)
+}
+
+/// [`boot_with_key`] for tests that don't need the client key.
+pub async fn boot_with_provider(name: &str, mock_url: &str, api_key: &str) -> Server {
+    boot_with_key(name, mock_url, api_key).await.0
+}
+
+/// [`boot_with_key`] with extra env knobs layered over the isolation defaults
+/// (e.g. the provider-window test timer).
+pub async fn boot_with_key_env(
+    name: &str,
+    mock_url: &str,
+    api_key: &str,
+    extra: &[(&str, &str)],
+) -> (Server, String) {
+    let (store, key) = store_with_provider(name, mock_url, api_key);
+    let mut env: Vec<(&str, &str)> = default_env().to_vec();
+    for (k, v) in extra {
+        env.retain(|(ek, _)| ek != k);
+        env.push((k, v));
     }
+    let s = Server::start_seeded(&store, &env).await;
+    (s, key)
 }
 
 /// A stand-in upstream provider: answers any path with a small JSON body, so a
